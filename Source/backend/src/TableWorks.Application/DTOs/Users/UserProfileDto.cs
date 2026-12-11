@@ -5,6 +5,13 @@ public sealed class UserProfileDto
     public Guid Id { get; set; }
     public string Username { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+
+    /// <summary>False until the user clicks the verification link (also reset to false after an email change).</summary>
+    public bool IsEmailVerified { get; set; }
+
+    /// <summary>True when the account has a password (false for Google-only accounts).</summary>
+    public bool HasPassword { get; set; }
+
     public string Role { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }

@@ -12,4 +12,7 @@ public interface INotebookPresenceService
     IReadOnlyList<(Guid UserId, string DisplayName)> GetPresence(Guid notebookId);
 
     Guid? LeaveNotebook(Guid notebookId, string connectionId);
+
+    /// <summary>True if this connection (belonging to userId) successfully joined the notebook via JoinNotebook and hasn't left it.</summary>
+    bool IsConnectionInNotebook(Guid notebookId, string connectionId, Guid userId);
 }

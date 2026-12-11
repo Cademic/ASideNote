@@ -4,6 +4,7 @@ using Google.Apis.Auth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ASideNote.Application.DTOs.Auth;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Application.DTOs.Users;
 using ASideNote.Application.Interfaces;
 using ASideNote.Core.Entities;
@@ -34,12 +35,12 @@ public sealed class AuthService : IAuthService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPasswordHasher _passwordHasher;
     private readonly ITokenService _tokenService;
-    private readonly IEmailService _emailService;
+    private readonly IEmailVerificationSender _verificationSender;
+    private readonly IDbExceptionClassifier _dbExceptions;
+    private readonly IRefreshTokenStore _refreshTokenStore;
     private readonly ILogger<AuthService> _logger;
     private readonly IUserService _userService;
-
-    private static readonly string FrontendUrl =
-        Environment.GetEnvironmentVariable("FRONTEND_URL") ?? "http://localhost:5173";
+    private readonly IEmailVerificationStatusService _emailVerificationStatus;
 
     private static readonly string? GoogleClientId =
         Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
@@ -52,9 +53,12 @@ public sealed class AuthService : IAuthService
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
         ITokenService tokenService,
-        IEmailService emailService,
+        IEmailVerificationSender verificationSender,
+        IDbExceptionClassifier dbExceptions,
+        IRefreshTokenStore refreshTokenStore,
         ILogger<AuthService> logger,
-        IUserService userService)
+        IUserService userService,
+        IEmailVerificationStatusService emailVerificationStatus)
     {
         _userRepo = userRepo;
         _refreshTokenRepo = refreshTokenRepo;
@@ -63,9 +67,12 @@ public sealed class AuthService : IAuthService
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _tokenService = tokenService;
-        _emailService = emailService;
+        _verificationSender = verificationSender;
+        _dbExceptions = dbExceptions;
+        _refreshTokenStore = refreshTokenStore;
         _logger = logger;
         _userService = userService;
+        _emailVerificationStatus = emailVerificationStatus;
     }
 
     // -----------------------------------------------------------------------
@@ -73,14 +80,18 @@ public sealed class AuthService : IAuthService
     // -----------------------------------------------------------------------
     public async Task<AuthResponse> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
     {
+        // Email/Username are citext (case-insensitive) with unique indexes over all rows, so
+        // soft-deleted accounts are included here to keep their email/username reserved.
         var existingEmail = await _userRepo.Query()
+            .IgnoreQueryFilters()
             .AnyAsync(u => u.Email == request.Email, cancellationToken);
         if (existingEmail)
             throw new InvalidOperationException("A user with this email already exists.");
 
-        var normalizedUsername = request.Username.Trim().ToLowerInvariant();
+        var normalizedUsername = request.Username.Trim();
         var existingUsername = await _userRepo.Query()
-            .AnyAsync(u => u.Username.ToLower() == normalizedUsername, cancellationToken);
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Username == normalizedUsername, cancellationToken);
         if (existingUsername)
             throw new InvalidOperationException("A user with this username already exists.");
 
@@ -98,23 +109,25 @@ public sealed class AuthService : IAuthService
         };
 
         await _userRepo.AddAsync(user, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (_dbExceptions.IsUniqueViolation(ex))
+        {
+            // Lost a race with a concurrent registration (unique index on citext Email/Username).
+            throw new ConflictException(
+                _dbExceptions.IsUniqueViolation(ex, "Username")
+                    ? "A user with this username already exists."
+                    : "A user with this email already exists.",
+                ex);
+        }
 
         // Send verification email
-        await SendVerificationTokenAsync(user, cancellationToken);
+        await _verificationSender.SendVerificationAsync(user, cancellationToken);
 
         var accessToken = _tokenService.GenerateAccessToken(user);
-        var rawRefreshToken = _tokenService.GenerateRefreshToken();
-
-        var refreshTokenEntity = new RefreshToken
-        {
-            UserId = user.Id,
-            TokenHash = _tokenService.HashRefreshToken(rawRefreshToken),
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _refreshTokenRepo.AddAsync(refreshTokenEntity, cancellationToken);
+        var rawRefreshToken = await StartRefreshTokenFamilyAsync(user.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return new AuthResponse
@@ -149,17 +162,7 @@ public sealed class AuthService : IAuthService
         _userRepo.Update(user);
 
         var accessToken = _tokenService.GenerateAccessToken(user);
-        var rawRefreshToken = _tokenService.GenerateRefreshToken();
-
-        var refreshTokenEntity = new RefreshToken
-        {
-            UserId = user.Id,
-            TokenHash = _tokenService.HashRefreshToken(rawRefreshToken),
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _refreshTokenRepo.AddAsync(refreshTokenEntity, cancellationToken);
+        var rawRefreshToken = await StartRefreshTokenFamilyAsync(user.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return new AuthResponse
@@ -183,40 +186,74 @@ public sealed class AuthService : IAuthService
         var tokenHash = _tokenService.HashRefreshToken(request.RefreshToken);
 
         var storedToken = await _refreshTokenRepo.Query()
+            .AsNoTracking()
             .Include(rt => rt.User)
             .FirstOrDefaultAsync(rt => rt.TokenHash == tokenHash, cancellationToken);
 
-        if (storedToken is null || storedToken.RevokedAt is not null || storedToken.ExpiresAt < DateTime.UtcNow)
+        if (storedToken is null)
+            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
+
+        // Reuse detection: a token that was already rotated or revoked is being presented again,
+        // so it may have been stolen. Kill the whole family (every session descended from that login).
+        if (storedToken.RevokedAt is not null || storedToken.ReplacedByTokenId is not null)
+        {
+            await RevokeFamilyAsync(storedToken.FamilyId, RevokedReasonReuseDetected, cancellationToken);
+            _logger.LogWarning("Refresh token reuse detected for user {UserId} (family {FamilyId}); family revoked",
+                storedToken.UserId, storedToken.FamilyId);
+            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
+        }
+
+        if (storedToken.ExpiresAt < DateTime.UtcNow)
             throw new UnauthorizedAccessException("Invalid or expired refresh token.");
 
         if (storedToken.User is null || !storedToken.User.IsActive)
             throw new UnauthorizedAccessException("Account is deactivated.");
 
-        // Revoke old token
-        storedToken.RevokedAt = DateTime.UtcNow;
-
-        // Create new tokens
-        var newAccessToken = _tokenService.GenerateAccessToken(storedToken.User);
         var newRawRefreshToken = _tokenService.GenerateRefreshToken();
         var newTokenHash = _tokenService.HashRefreshToken(newRawRefreshToken);
+        var newTokenId = Guid.NewGuid();
 
-        storedToken.ReplacedByTokenHash = newTokenHash;
-        _refreshTokenRepo.Update(storedToken);
-
-        var newRefreshTokenEntity = new RefreshToken
+        var rotated = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            UserId = storedToken.UserId,
-            TokenHash = newTokenHash,
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
-            CreatedAt = DateTime.UtcNow
-        };
+            var now = DateTime.UtcNow;
 
-        await _refreshTokenRepo.AddAsync(newRefreshTokenEntity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+            // Atomic claim: only one concurrent request can revoke this still-active token
+            // (UPDATE ... WHERE Id = @id AND RevokedAt IS NULL; must affect exactly 1 row).
+            var claimed = await _refreshTokenStore.TryRevokeForRotationAsync(storedToken.Id, newTokenHash, now, ct);
+
+            if (!claimed)
+            {
+                // Someone else rotated it first: treat as reuse.
+                await RevokeFamilyAsync(storedToken.FamilyId, RevokedReasonReuseDetected, ct);
+                return false;
+            }
+
+            await _refreshTokenRepo.AddAsync(new RefreshToken
+            {
+                Id = newTokenId,
+                UserId = storedToken.UserId,
+                FamilyId = storedToken.FamilyId,
+                TokenHash = newTokenHash,
+                ExpiresAt = now.AddDays(7),
+                CreatedAt = now
+            }, ct);
+            await _unitOfWork.SaveChangesAsync(ct);
+
+            await _refreshTokenStore.SetReplacedByAsync(storedToken.Id, newTokenId, ct);
+
+            return true;
+        }, cancellationToken);
+
+        if (!rotated)
+        {
+            _logger.LogWarning("Concurrent refresh token reuse for user {UserId} (family {FamilyId}); family revoked",
+                storedToken.UserId, storedToken.FamilyId);
+            throw new UnauthorizedAccessException("Invalid or expired refresh token.");
+        }
 
         return new TokenResponse
         {
-            Token = newAccessToken,
+            Token = _tokenService.GenerateAccessToken(storedToken.User),
             RefreshToken = newRawRefreshToken,
             ExpiresIn = _tokenService.AccessTokenExpirationMinutes * 60
         };
@@ -234,6 +271,7 @@ public sealed class AuthService : IAuthService
         foreach (var token in activeTokens)
         {
             token.RevokedAt = DateTime.UtcNow;
+            token.RevokedReason = RevokedReasonLogout;
             _refreshTokenRepo.Update(token);
         }
 
@@ -254,7 +292,7 @@ public sealed class AuthService : IAuthService
     // -----------------------------------------------------------------------
     public async Task VerifyEmailAsync(string token, CancellationToken cancellationToken = default)
     {
-        var tokenHash = HashToken(token);
+        var tokenHash = EmailVerificationSender.HashToken(token);
 
         var verificationToken = await _verificationTokenRepo.Query()
             .Include(vt => vt.User)
@@ -282,6 +320,7 @@ public sealed class AuthService : IAuthService
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        _emailVerificationStatus.Invalidate(verificationToken.UserId);
         _logger.LogInformation("Email verified for user {UserId}", verificationToken.UserId);
     }
 
@@ -303,7 +342,7 @@ public sealed class AuthService : IAuthService
         if (recentToken is not null && recentToken.CreatedAt > DateTime.UtcNow.AddMinutes(-2))
             throw new InvalidOperationException("Please wait before requesting another verification email.");
 
-        await SendVerificationTokenAsync(user, cancellationToken);
+        await _verificationSender.SendVerificationAsync(user, cancellationToken);
     }
 
     // -----------------------------------------------------------------------
@@ -349,22 +388,38 @@ public sealed class AuthService : IAuthService
         }
         else
         {
-            // Check if a local account with this email exists
-            var existingUser = await _userRepo.Query()
-                .FirstOrDefaultAsync(u => u.Email == googleEmail, cancellationToken);
+            // Check if a local account with this email exists (compare case-insensitively so a
+            // case-variant account can never be silently linked or duplicated).
+            // Email is citext, so this equality is case-insensitive.
+            var trimmedGoogleEmail = googleEmail.Trim();
+            var matchingUsers = await _userRepo.Query()
+                .Where(u => u.Email == trimmedGoogleEmail)
+                .Take(2)
+                .ToListAsync(cancellationToken);
 
-            if (existingUser is not null)
+            if (matchingUsers.Count > 0)
             {
-                // Link Google to existing account (safe: Google email is verified)
-                user = existingUser;
+                // Linking rule: Google (email_verified = true, checked above) is linked to an existing
+                // local account ONLY when exactly one account matches, its stored email is exactly the
+                // Google email, and that account has already verified its email itself. Otherwise we
+                // refuse: an unverified local account may have been pre-registered by someone else, and
+                // linking it would hand that person's account (and password) access to this identity.
+                var existingUser = matchingUsers.Count == 1
+                    && string.Equals(matchingUsers[0].Email, googleEmail, StringComparison.Ordinal)
+                    ? matchingUsers[0]
+                    : null;
 
-                // Auto-verify email if not already
-                if (!user.IsEmailVerified)
+                if (existingUser is null || !existingUser.IsEmailVerified)
                 {
-                    user.IsEmailVerified = true;
-                    user.EmailVerifiedAt = DateTime.UtcNow;
-                    _userRepo.Update(user);
+                    _logger.LogWarning(
+                        "Google login refused: local account(s) for this email exist but are unverified or ambiguous (Google sub {GoogleSub})",
+                        googleUserId);
+                    throw new InvalidOperationException(
+                        "An account with this email already exists but can't be linked to Google yet. Sign in with your email and password and verify your email first.");
                 }
+
+                // Link Google to the existing, already-verified account
+                user = existingUser;
 
                 var externalLogin = new ExternalLogin
                 {
@@ -394,7 +449,17 @@ public sealed class AuthService : IAuthService
                 };
 
                 await _userRepo.AddAsync(user, cancellationToken);
-                await _unitOfWork.SaveChangesAsync(cancellationToken);
+                try
+                {
+                    await _unitOfWork.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateException ex) when (_dbExceptions.IsUniqueViolation(ex))
+                {
+                    // e.g. a soft-deleted account still holds this email (reserved by the unique index).
+                    _logger.LogWarning("Google sign-up refused: unique violation creating user (Google sub {GoogleSub})", googleUserId);
+                    throw new ConflictException(
+                        "An account with this email already exists and can't be used for Google sign-in.", ex);
+                }
 
                 var externalLogin = new ExternalLogin
                 {
@@ -415,17 +480,7 @@ public sealed class AuthService : IAuthService
         _userRepo.Update(user);
 
         var accessToken = _tokenService.GenerateAccessToken(user);
-        var rawRefreshToken = _tokenService.GenerateRefreshToken();
-
-        var refreshTokenEntity = new RefreshToken
-        {
-            UserId = user.Id,
-            TokenHash = _tokenService.HashRefreshToken(rawRefreshToken),
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _refreshTokenRepo.AddAsync(refreshTokenEntity, cancellationToken);
+        var rawRefreshToken = await StartRefreshTokenFamilyAsync(user.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation("Google login for user {UserId} ({Email})", user.Id, user.Email);
@@ -446,46 +501,32 @@ public sealed class AuthService : IAuthService
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------
-    private async Task SendVerificationTokenAsync(User user, CancellationToken cancellationToken)
+    private const string RevokedReasonLogout = "logout";
+    private const string RevokedReasonReuseDetected = "reuse_detected";
+
+    /// <summary>Adds (unsaved) the first refresh token of a new rotation family; FamilyId = the token's own Id. Returns the raw token.</summary>
+    private async Task<string> StartRefreshTokenFamilyAsync(Guid userId, CancellationToken cancellationToken)
     {
-        var rawToken = GenerateRandomToken();
-        var tokenHash = HashToken(rawToken);
+        var rawRefreshToken = _tokenService.GenerateRefreshToken();
+        var tokenId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
 
-        var entity = new EmailVerificationToken
+        await _refreshTokenRepo.AddAsync(new RefreshToken
         {
-            UserId = user.Id,
-            TokenHash = tokenHash,
-            ExpiresAt = DateTime.UtcNow.AddHours(24),
-            CreatedAt = DateTime.UtcNow
-        };
+            Id = tokenId,
+            FamilyId = tokenId,
+            UserId = userId,
+            TokenHash = _tokenService.HashRefreshToken(rawRefreshToken),
+            ExpiresAt = now.AddDays(7),
+            CreatedAt = now
+        }, cancellationToken);
 
-        await _verificationTokenRepo.AddAsync(entity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        var verificationUrl = $"{FrontendUrl}/verify-email?token={Uri.EscapeDataString(rawToken)}";
-
-        try
-        {
-            await _emailService.SendVerificationEmailAsync(user.Email, user.Username, verificationUrl, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to send verification email for user {UserId}", user.Id);
-            // Don't fail registration if email sending fails
-        }
+        return rawRefreshToken;
     }
 
-    private static string GenerateRandomToken()
-    {
-        var bytes = RandomNumberGenerator.GetBytes(32);
-        return Convert.ToBase64String(bytes).Replace("+", "-").Replace("/", "_").TrimEnd('=');
-    }
-
-    private static string HashToken(string token)
-    {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
-        return Convert.ToBase64String(hash);
-    }
+    /// <summary>Revokes every still-active token in the family (single UPDATE, committed immediately).</summary>
+    private Task RevokeFamilyAsync(Guid familyId, string reason, CancellationToken cancellationToken) =>
+        _refreshTokenStore.RevokeFamilyAsync(familyId, reason, DateTime.UtcNow, cancellationToken);
 
     private async Task<string> GenerateUniqueUsername(string baseName, CancellationToken cancellationToken)
     {
@@ -497,7 +538,8 @@ public sealed class AuthService : IAuthService
         var candidate = sanitized;
         var attempt = 0;
 
-        while (await _userRepo.Query().AnyAsync(u => u.Username.ToLower() == candidate.ToLower(), cancellationToken))
+        // citext: case-insensitive; includes soft-deleted users, whose usernames stay reserved.
+        while (await _userRepo.Query().IgnoreQueryFilters().AnyAsync(u => u.Username == candidate, cancellationToken))
         {
             attempt++;
             candidate = $"{sanitized}{RandomNumberGenerator.GetInt32(1000, 9999)}";

@@ -46,6 +46,16 @@ public sealed class BoardPresenceService : IBoardPresenceService
         }
     }
 
+    public bool IsConnectionInBoard(Guid boardId, string connectionId, Guid userId)
+    {
+        lock (_lock)
+        {
+            return _byConnection.TryGetValue(connectionId, out var entry)
+                && entry.UserId == userId
+                && entry.BoardIds.Contains(boardId);
+        }
+    }
+
     public Guid? LeaveBoard(Guid boardId, string connectionId)
     {
         lock (_lock)

@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using ASideNote.API.Filters;
 using ASideNote.Application.DTOs.Users;
 using ASideNote.Application.Interfaces;
 
@@ -24,6 +25,7 @@ public sealed class UsersController : ControllerBase
     }
 
     [HttpGet("me")]
+    [AllowUnverifiedEmail]
     [ProducesResponseType(typeof(UserProfileDto), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetProfile(CancellationToken cancellationToken)
     {
@@ -34,6 +36,7 @@ public sealed class UsersController : ControllerBase
     [HttpPut("me")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdateProfile([FromBody] UpdateProfileRequest request, CancellationToken cancellationToken)
     {
         await _userService.UpdateProfileAsync(_currentUserService.UserId, request, cancellationToken);
@@ -68,6 +71,7 @@ public sealed class UsersController : ControllerBase
 
     /// <summary>Session presence: heartbeat, interaction, or leave (clears presence).</summary>
     [HttpPost("me/presence")]
+    [AllowUnverifiedEmail]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> RecordPresence([FromBody] UpdatePresenceRequest request, CancellationToken cancellationToken)
@@ -85,10 +89,22 @@ public sealed class UsersController : ControllerBase
         return Ok();
     }
 
+    /// <summary>Change email: requires the current password; resets verification, signs out other sessions and sends a new verification email.</summary>
+    [HttpPut("me/email")]
+    [AllowUnverifiedEmail]
+    [ProducesResponseType(typeof(UserProfileDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ChangeEmail([FromBody] ChangeEmailRequest request, CancellationToken cancellationToken)
+    {
+        var result = await _userService.ChangeEmailAsync(_currentUserService.UserId, request, cancellationToken);
+        return Ok(result);
+    }
+
     [HttpPut("me/password")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken cancellationToken)
     {
         await _userService.ChangePasswordAsync(_currentUserService.UserId, request, cancellationToken);
@@ -96,8 +112,9 @@ public sealed class UsersController : ControllerBase
     }
 
     [HttpDelete("me")]
+    [AllowUnverifiedEmail]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> DeleteAccount([FromBody] DeleteAccountRequest? request, CancellationToken cancellationToken)
     {
         await _userService.DeleteAccountAsync(_currentUserService.UserId, request?.Password, cancellationToken);
@@ -150,6 +167,7 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> AcceptFriendRequest([FromRoute] Guid id, CancellationToken cancellationToken)
     {
         await _userService.AcceptFriendRequestAsync(_currentUserService.UserId, id, cancellationToken);
@@ -160,6 +178,7 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RejectFriendRequest([FromRoute] Guid id, CancellationToken cancellationToken)
     {
         await _userService.RejectFriendRequestAsync(_currentUserService.UserId, id, cancellationToken);
@@ -170,6 +189,7 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CancelFriendRequest([FromRoute] Guid id, CancellationToken cancellationToken)
     {
         await _userService.CancelFriendRequestAsync(_currentUserService.UserId, id, cancellationToken);

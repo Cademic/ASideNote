@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as signalR from "@microsoft/signalr";
 import { useAuth } from "../context/AuthContext";
+import { notifyIfHubEmailUnverified } from "../api/client";
 
 const REFETCH_DEBOUNCE_MS = 180;
 
@@ -300,6 +301,8 @@ export function useBoardRealtime(
     connection.on("ImageCardDeleted", handleImageCardDeleted);
     connection.on("DrawingUpdated", scheduleRefetch);
 
+    connection.onclose((error) => notifyIfHubEmailUnverified(error));
+
     let cancelled = false;
     // Defer start so React Strict Mode cleanup doesn't abort the first negotiation
     const startId = window.setTimeout(() => {
@@ -318,6 +321,7 @@ export function useBoardRealtime(
         .catch((err: unknown) => {
           if (cancelled) return;
           setIsHubConnected(false);
+          notifyIfHubEmailUnverified(err);
           if (import.meta.env.DEV) {
             const e = err as Error & { message?: string };
             console.error("[useBoardRealtime] Failed:", e?.message ?? String(err));

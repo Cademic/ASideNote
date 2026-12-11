@@ -4,6 +4,7 @@ using ASideNote.Application.DTOs.Notebooks;
 using ASideNote.Application.DTOs.Common;
 using ASideNote.Application.Helpers;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -293,7 +294,7 @@ public sealed class NotebookService : INotebookService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to add notebooks to this project.");
+            throw new ForbiddenException("You do not have permission to add notebooks to this project.");
 
         var notebook = await _notebookRepo.Query()
             .FirstOrDefaultAsync(n => n.Id == notebookId && n.UserId == userId, cancellationToken)
@@ -310,7 +311,7 @@ public sealed class NotebookService : INotebookService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to remove notebooks from this project.");
+            throw new ForbiddenException("You do not have permission to remove notebooks from this project.");
 
         var notebook = await _notebookRepo.Query()
             .FirstOrDefaultAsync(n => n.Id == notebookId && n.ProjectId == projectId, cancellationToken)
@@ -328,7 +329,7 @@ public sealed class NotebookService : INotebookService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to move notebooks in this project.");
+            throw new ForbiddenException("You do not have permission to move notebooks in this project.");
 
         var notebook = await _notebookRepo.Query()
             .FirstOrDefaultAsync(n => n.Id == notebookId && n.ProjectId == projectId, cancellationToken)

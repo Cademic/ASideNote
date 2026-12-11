@@ -1,9 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.Interfaces;
-using ASideNote.Core.Entities;
-using ASideNote.Core.Interfaces;
 using System.Security.Claims;
 
 namespace ASideNote.API.Hubs;
@@ -12,21 +9,39 @@ namespace ASideNote.API.Hubs;
 public sealed class BoardHub : Hub
 {
     public const string GroupPrefix = "board:";
+    private const int MaxClientStringLength = 128;
     private readonly IBoardAccessService _boardAccess;
     private readonly IBoardPresenceService _presence;
-    private readonly IRepository<User> _userRepo;
+    private readonly IUserService _userService;
+    private readonly IEmailVerificationStatusService _emailVerificationStatus;
     private readonly ILogger<BoardHub> _logger;
 
     public BoardHub(
         IBoardAccessService boardAccess,
         IBoardPresenceService presence,
-        IRepository<User> userRepo,
+        IUserService userService,
+        IEmailVerificationStatusService emailVerificationStatus,
         ILogger<BoardHub> logger)
     {
         _boardAccess = boardAccess;
         _presence = presence;
-        _userRepo = userRepo;
+        _userService = userService;
+        _emailVerificationStatus = emailVerificationStatus;
         _logger = logger;
+    }
+
+    public override async Task OnConnectedAsync()
+    {
+        var userId = GetUserId() ?? throw new HubException("Unauthorized");
+
+        var status = await _emailVerificationStatus.GetStatusAsync(userId, Context.ConnectionAborted);
+        if (status != EmailVerificationStatus.Verified)
+        {
+            _logger.LogInformation("BoardHub: rejected connection for user {UserId} ({Status})", userId, status);
+            throw new HubException(status == EmailVerificationStatus.Unverified ? "email_unverified" : "Unauthorized");
+        }
+
+        await base.OnConnectedAsync();
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
@@ -63,10 +78,7 @@ public sealed class BoardHub : Hub
 
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupPrefix + boardId.ToString(), cancellationToken);
 
-        var userRow = await _userRepo.Query()
-            .Where(u => u.Id == userId.Value)
-            .Select(u => new { u.Username, u.ProfilePictureKey })
-            .FirstOrDefaultAsync(cancellationToken);
+        var userRow = await _userService.GetPresenceDisplayAsync(userId.Value, cancellationToken);
         var displayName = userRow?.Username ?? userId.Value.ToString();
         var profilePictureKey = userRow?.ProfilePictureKey;
 
@@ -94,6 +106,14 @@ public sealed class BoardHub : Hub
     {
         var userId = GetUserId();
         if (userId is null) return;
+        // Only connections that passed JoinBoard's read-access check may broadcast to the board group.
+        if (!_presence.IsConnectionInBoard(boardId, Context.ConnectionId, userId.Value))
+        {
+            _logger.LogDebug("UserFocusingItem: connection for user {UserId} has not joined board {BoardId}; dropped", userId, boardId);
+            return;
+        }
+        if (IsTooLong(itemType) || IsTooLong(itemId)) return;
+
         var groupName = GroupPrefix + boardId.ToString();
         await Clients.OthersInGroup(groupName).SendAsync("UserFocusingItem", userId.Value, itemType ?? "", itemId);
     }
@@ -103,9 +123,19 @@ public sealed class BoardHub : Hub
     {
         var userId = GetUserId();
         if (userId is null) return;
+        // Only connections that passed JoinBoard's read-access check may broadcast to the board group.
+        if (!_presence.IsConnectionInBoard(boardId, Context.ConnectionId, userId.Value))
+        {
+            _logger.LogDebug("TextCursorPosition: connection for user {UserId} has not joined board {BoardId}; dropped", userId, boardId);
+            return;
+        }
+        if (IsTooLong(itemType) || IsTooLong(itemId) || IsTooLong(field)) return;
+
         var groupName = GroupPrefix + boardId.ToString();
         await Clients.OthersInGroup(groupName).SendAsync("TextCursorPosition", userId.Value, itemType ?? "", itemId ?? "", field ?? "content", position);
     }
+
+    private static bool IsTooLong(string? value) => value is not null && value.Length > MaxClientStringLength;
 
     private Guid? GetUserId()
     {

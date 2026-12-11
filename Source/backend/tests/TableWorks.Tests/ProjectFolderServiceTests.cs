@@ -5,6 +5,7 @@ using ASideNote.Core.Entities;
 using ASideNote.Infrastructure.Data;
 using ASideNote.Infrastructure.Repositories;
 using Xunit;
+using ASideNote.Application.Common.Exceptions;
 
 namespace ASideNote.Tests;
 
@@ -122,7 +123,7 @@ public sealed class ProjectFolderServiceTests
         db.AddRange(NewUser(userId), NewUser(strangerId), source, target, folder);
         await db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             service.UpdateFolderAsync(userId, source.Id, folder.Id, new UpdateProjectFolderRequest
             {
                 TargetProjectId = target.Id,

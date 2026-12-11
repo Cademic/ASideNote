@@ -46,6 +46,16 @@ public sealed class NotebookPresenceService : INotebookPresenceService
         }
     }
 
+    public bool IsConnectionInNotebook(Guid notebookId, string connectionId, Guid userId)
+    {
+        lock (_lock)
+        {
+            return _byConnection.TryGetValue(connectionId, out var entry)
+                && entry.UserId == userId
+                && entry.NotebookIds.Contains(notebookId);
+        }
+    }
+
     public Guid? LeaveNotebook(Guid notebookId, string connectionId)
     {
         lock (_lock)

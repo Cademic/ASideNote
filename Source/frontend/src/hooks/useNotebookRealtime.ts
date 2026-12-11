@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import * as signalR from "@microsoft/signalr";
 import { useAuth } from "../context/AuthContext";
+import { notifyIfHubEmailUnverified } from "../api/client";
 
 export interface NotebookPresenceUser {
   userId: string;
@@ -119,6 +120,8 @@ export function useNotebookRealtime(
     connection.on("NotebookUpdated", handleNotebookUpdated);
     connection.on("TextCursorPosition", handleTextCursorPosition);
 
+    connection.onclose((error) => notifyIfHubEmailUnverified(error));
+
     let cancelled = false;
     const startId = window.setTimeout(() => {
       connection
@@ -134,6 +137,7 @@ export function useNotebookRealtime(
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          notifyIfHubEmailUnverified(err);
           if (import.meta.env.DEV) {
             const e = err as Error & { message?: string };
             console.error("[useNotebookRealtime] Failed:", e?.message ?? String(err));

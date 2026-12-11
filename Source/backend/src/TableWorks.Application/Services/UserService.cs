@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using ASideNote.Application.DTOs.Users;
 using ASideNote.Application.Interfaces;
 using ASideNote.Application.Utilities;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -27,6 +28,9 @@ public sealed class UserService : IUserService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IConfiguration _configuration;
+    private readonly IEmailVerificationSender _verificationSender;
+    private readonly IEmailVerificationStatusService _emailVerificationStatus;
+    private readonly IDbExceptionClassifier _dbExceptions;
 
     public UserService(
         IRepository<User> userRepo,
@@ -35,7 +39,10 @@ public sealed class UserService : IUserService
         IRepository<FriendRequest> friendRequestRepo,
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IEmailVerificationSender verificationSender,
+        IEmailVerificationStatusService emailVerificationStatus,
+        IDbExceptionClassifier dbExceptions)
     {
         _userRepo = userRepo;
         _prefsRepo = prefsRepo;
@@ -44,6 +51,9 @@ public sealed class UserService : IUserService
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
+        _verificationSender = verificationSender;
+        _emailVerificationStatus = emailVerificationStatus;
+        _dbExceptions = dbExceptions;
     }
 
     public async Task<UserProfileDto> GetProfileAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -51,13 +61,15 @@ public sealed class UserService : IUserService
         var user = await _userRepo.GetByIdAsync(userId, cancellationToken)
             ?? throw new KeyNotFoundException("User not found.");
 
-        var effectiveRole = GetEffectiveRole(user.Email, user.Role);
+        var effectiveRole = EffectiveRoleResolver.GetEffectiveRole(_configuration, user.Email, user.IsEmailVerified, user.Role);
 
         return new UserProfileDto
         {
             Id = user.Id,
             Username = user.Username,
             Email = user.Email,
+            IsEmailVerified = user.IsEmailVerified,
+            HasPassword = !string.IsNullOrEmpty(user.PasswordHash),
             Role = effectiveRole,
             CreatedAt = user.CreatedAt,
             LastLoginAt = user.LastLoginAt,
@@ -69,11 +81,74 @@ public sealed class UserService : IUserService
         };
     }
 
-    private string GetEffectiveRole(string email, string dbRole)
+    public async Task<UserPresenceDisplayDto?> GetPresenceDisplayAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        var allowedEmails = _configuration.GetSection("Admin:AllowedEmails").Get<string[]>() ?? [];
-        var adminEmails = new HashSet<string>(allowedEmails, StringComparer.OrdinalIgnoreCase);
-        return adminEmails.Contains(email) ? "Admin" : dbRole;
+        return await _userRepo.Query()
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => new UserPresenceDisplayDto
+            {
+                Username = u.Username,
+                ProfilePictureKey = u.ProfilePictureKey
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<UserProfileDto> ChangeEmailAsync(Guid userId, ChangeEmailRequest request, CancellationToken cancellationToken = default)
+    {
+        var user = await _userRepo.GetByIdAsync(userId, cancellationToken)
+            ?? throw new KeyNotFoundException("User not found.");
+
+        if (string.IsNullOrEmpty(user.PasswordHash))
+            throw new BadRequestException("Email change isn't available for Google sign-in accounts yet.", "PasswordNotSet");
+
+        if (!_passwordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash))
+            throw new BadRequestException("Current password is incorrect.", "InvalidPassword");
+
+        var newEmail = request.NewEmail.Trim();
+        if (string.Equals(newEmail, user.Email, StringComparison.OrdinalIgnoreCase))
+            throw new BadRequestException("The new email is the same as your current email.", "EmailUnchanged");
+
+        // Email is citext with a unique index over ALL rows, so soft-deleted users keep their email reserved.
+        var inUse = await _userRepo.Query()
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Email == newEmail && u.Id != userId, cancellationToken);
+        if (inUse)
+            throw new ConflictException("Email is already in use.");
+
+        user.Email = newEmail;
+        user.IsEmailVerified = false;
+        user.EmailVerifiedAt = null;
+        _userRepo.Update(user);
+
+        // Links sent to the previous address must not verify the new one.
+        await _verificationSender.InvalidateOutstandingTokensAsync(userId, cancellationToken);
+
+        // Sign out every session: all refresh tokens are revoked (the current access token stays valid until it expires).
+        var now = DateTime.UtcNow;
+        var activeTokens = await _refreshTokenRepo.Query()
+            .Where(rt => rt.UserId == userId && rt.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var token in activeTokens)
+        {
+            token.RevokedAt = now;
+            token.RevokedReason = "email_changed";
+            _refreshTokenRepo.Update(token);
+        }
+
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (_dbExceptions.IsUniqueViolation(ex, "Email"))
+        {
+            throw new ConflictException("Email is already in use.", ex);
+        }
+
+        _emailVerificationStatus.Invalidate(userId);
+        await _verificationSender.SendVerificationAsync(user, cancellationToken);
+
+        return await GetProfileAsync(userId, cancellationToken);
     }
 
     public async Task UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken cancellationToken = default)
@@ -85,7 +160,7 @@ public sealed class UserService : IUserService
         if (request.ProfilePictureKey is not null)
         {
             if (request.ProfilePictureKey.Length > 0 && !AllowedProfilePictureKeys.Contains(request.ProfilePictureKey))
-                throw new ArgumentException("Invalid profile picture key.");
+                throw new BadRequestException("Invalid profile picture key.", "InvalidProfilePictureKey");
             user.ProfilePictureKey = string.IsNullOrWhiteSpace(request.ProfilePictureKey) ? null : request.ProfilePictureKey;
         }
 
@@ -93,19 +168,14 @@ public sealed class UserService : IUserService
         if (request.Bio is not null)
         {
             if (request.Bio.Length > BioMaxLength)
-                throw new ArgumentException($"Bio must not exceed {BioMaxLength} characters.");
+                throw new BadRequestException($"Bio must not exceed {BioMaxLength} characters.", "BioTooLong");
             user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio;
         }
 
-        // Check uniqueness for email
-        if (user.Email != request.Email)
-        {
-            var emailExists = await _userRepo.Query()
-                .AnyAsync(u => u.Email == request.Email && u.Id != userId, cancellationToken);
-            if (emailExists)
-                throw new InvalidOperationException("Email is already in use.");
-            user.Email = request.Email;
-        }
+        // Email can't be changed here (it needs password confirmation and re-verification).
+        // An unchanged email (ignoring case/whitespace) is accepted and ignored.
+        if (!string.Equals(user.Email, request.Email?.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new BadRequestException("Use PUT /users/me/email to change your email.", "UseEmailEndpoint");
 
         // Username change with 10-day cooldown and case-insensitive uniqueness
         if (string.Equals(user.Username, request.Username, StringComparison.OrdinalIgnoreCase) == false)
@@ -117,7 +187,7 @@ public sealed class UserService : IUserService
                     $"Username can only be changed every {UsernameChangeCooldownDays} days. You can change it again in {Math.Ceiling(UsernameChangeCooldownDays - daysSinceChange)} day(s).");
 
             var usernameExists = await _userRepo.Query()
-                .AnyAsync(u => u.Username.ToLower() == request.Username.Trim().ToLower() && u.Id != userId, cancellationToken);
+                .AnyAsync(u => u.Username == request.Username.Trim() && u.Id != userId, cancellationToken); // citext: case-insensitive
             if (usernameExists)
                 throw new InvalidOperationException("Username is already in use.");
 
@@ -126,7 +196,14 @@ public sealed class UserService : IUserService
         }
 
         _userRepo.Update(user);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (_dbExceptions.IsUniqueViolation(ex, "Username"))
+        {
+            throw new ConflictException("Username is already in use.", ex);
+        }
     }
 
     public async Task<UserPreferencesDto> GetPreferencesAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -193,7 +270,7 @@ public sealed class UserService : IUserService
             throw new InvalidOperationException("This account has no password (e.g. Google-only). Password change is not available.");
 
         if (!_passwordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash))
-            throw new UnauthorizedAccessException("Current password is incorrect.");
+            throw new BadRequestException("Current password is incorrect.", "InvalidPassword");
 
         user.PasswordHash = _passwordHasher.HashPassword(request.NewPassword);
         _userRepo.Update(user);
@@ -204,6 +281,7 @@ public sealed class UserService : IUserService
         foreach (var token in activeTokens)
         {
             token.RevokedAt = DateTime.UtcNow;
+            token.RevokedReason = "password_changed";
             _refreshTokenRepo.Update(token);
         }
 
@@ -218,9 +296,9 @@ public sealed class UserService : IUserService
         if (!string.IsNullOrEmpty(user.PasswordHash))
         {
             if (string.IsNullOrEmpty(password))
-                throw new UnauthorizedAccessException("Password is required to delete your account.");
+                throw new BadRequestException("Password is required to delete your account.", "PasswordRequired");
             if (!_passwordHasher.VerifyPassword(password, user.PasswordHash))
-                throw new UnauthorizedAccessException("Password is incorrect.");
+                throw new BadRequestException("Password is incorrect.", "InvalidPassword");
         }
 
         user.DeletedAt = DateTime.UtcNow;
@@ -232,6 +310,7 @@ public sealed class UserService : IUserService
         foreach (var token in activeTokens)
         {
             token.RevokedAt = DateTime.UtcNow;
+            token.RevokedReason = "account_deleted";
             _refreshTokenRepo.Update(token);
         }
 
@@ -241,9 +320,9 @@ public sealed class UserService : IUserService
     public async Task<UserPublicDto?> GetPublicProfileByUsernameAsync(string username, Guid currentUserId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(username)) return null;
-        var normalized = username.Trim().ToLowerInvariant();
+        var normalized = username.Trim();
         var user = await _userRepo.Query()
-            .FirstOrDefaultAsync(u => u.Username.ToLower() == normalized, cancellationToken);
+            .FirstOrDefaultAsync(u => u.Username == normalized, cancellationToken); // citext: case-insensitive
         if (user is null) return null;
         return await GetPublicProfileAsync(user.Id, currentUserId, cancellationToken);
     }
@@ -481,7 +560,7 @@ public sealed class UserService : IUserService
         var request = await _friendRequestRepo.GetByIdAsync(requestId, cancellationToken)
             ?? throw new KeyNotFoundException("Friend request not found.");
         if (request.ReceiverId != userId)
-            throw new UnauthorizedAccessException("You can only accept requests sent to you.");
+            throw new ForbiddenException("You can only accept requests sent to you.");
         if (request.Status != FriendRequestStatus.Pending)
             throw new InvalidOperationException("This request has already been responded to.");
 
@@ -496,7 +575,7 @@ public sealed class UserService : IUserService
         var request = await _friendRequestRepo.GetByIdAsync(requestId, cancellationToken)
             ?? throw new KeyNotFoundException("Friend request not found.");
         if (request.ReceiverId != userId)
-            throw new UnauthorizedAccessException("You can only reject requests sent to you.");
+            throw new ForbiddenException("You can only reject requests sent to you.");
         if (request.Status != FriendRequestStatus.Pending)
             throw new InvalidOperationException("This request has already been responded to.");
 
@@ -511,7 +590,7 @@ public sealed class UserService : IUserService
         var request = await _friendRequestRepo.GetByIdAsync(requestId, cancellationToken)
             ?? throw new KeyNotFoundException("Friend request not found.");
         if (request.RequesterId != userId)
-            throw new UnauthorizedAccessException("You can only cancel requests you sent.");
+            throw new ForbiddenException("You can only cancel requests you sent.");
         if (request.Status != FriendRequestStatus.Pending)
             throw new InvalidOperationException("This request has already been responded to.");
 

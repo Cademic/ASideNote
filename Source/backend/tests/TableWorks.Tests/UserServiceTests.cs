@@ -40,7 +40,10 @@ public sealed class UserServiceTests
             new Repository<FriendRequest>(dbContext),
             new UnitOfWork(dbContext),
             Mock.Of<ASideNote.Application.Interfaces.IPasswordHasher>(),
-            Mock.Of<IConfiguration>());
+            Mock.Of<IConfiguration>(),
+            Mock.Of<ASideNote.Application.Interfaces.IEmailVerificationSender>(),
+            Mock.Of<ASideNote.Application.Interfaces.IEmailVerificationStatusService>(),
+            Mock.Of<ASideNote.Application.Interfaces.IDbExceptionClassifier>());
 
         return (service, dbContext, userId);
     }

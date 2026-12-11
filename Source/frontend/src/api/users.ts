@@ -4,6 +4,7 @@ import type {
   UserPreferencesDto,
   UpdatePreferencesRequest,
   ChangePasswordRequest,
+  ChangeEmailRequest,
   DeleteAccountRequest,
   UserPublicDto,
   FriendDto,
@@ -132,6 +133,12 @@ export async function updatePreferences(data: UpdatePreferencesRequest): Promise
 
 export async function changePassword(data: ChangePasswordRequest): Promise<void> {
   await apiClient.put("/users/me/password", data);
+}
+
+/** Changes the account email. The server requires the current password and resets verification, so the returned profile has `isEmailVerified: false`. */
+export async function changeEmail(data: ChangeEmailRequest): Promise<UserProfileDto> {
+  const response = await apiClient.put<UserProfileDto>("/users/me/email", data);
+  return response.data;
 }
 
 export async function deleteAccount(data?: DeleteAccountRequest): Promise<void> {

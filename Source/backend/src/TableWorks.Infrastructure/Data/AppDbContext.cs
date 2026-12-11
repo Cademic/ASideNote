@@ -42,12 +42,19 @@ public sealed class AppDbContext : DbContext
 
         // Enable uuid generation extension
         modelBuilder.HasPostgresExtension("uuid-ossp");
+        // Case-insensitive text for identity columns (User.Email, User.Username)
+        modelBuilder.HasPostgresExtension("citext");
 
         // ----- User -----
         modelBuilder.Entity<User>(entity =>
         {
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("gen_random_uuid()");
+            // citext makes equality case-insensitive, so these unique indexes block
+            // case-only duplicates. They cover ALL rows (soft-deleted users included)
+            // so a soft-deleted user's email/username stays reserved.
+            entity.Property(x => x.Email).HasColumnType("citext");
+            entity.Property(x => x.Username).HasColumnType("citext");
             entity.HasIndex(x => x.Email).IsUnique();
             entity.HasIndex(x => x.Username).IsUnique();
             entity.HasQueryFilter(u => u.DeletedAt == null);
@@ -287,7 +294,16 @@ public sealed class AppDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("gen_random_uuid()");
-            entity.HasIndex(x => x.Name).IsUnique();
+
+            // Tag names are unique per owner; this index also serves UserId lookups.
+            entity.HasIndex(x => new { x.UserId, x.Name }).IsUnique();
+
+            entity.HasOne(x => x.User)
+                .WithMany(x => x.Tags)
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasQueryFilter(t => Set<User>().Any(u => u.Id == t.UserId));
         });
 
         // ----- NoteTag -----
@@ -411,11 +427,19 @@ public sealed class AppDbContext : DbContext
 
             entity.HasIndex(x => x.TokenHash).IsUnique();
             entity.HasIndex(x => x.UserId);
+            entity.HasIndex(x => x.FamilyId);
+
+            entity.Property(x => x.RevokedReason).HasMaxLength(64);
 
             entity.HasOne(x => x.User)
                 .WithMany()
                 .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.ReplacedByToken)
+                .WithMany()
+                .HasForeignKey(x => x.ReplacedByTokenId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasQueryFilter(r => Set<User>().Any(u => u.Id == r.UserId));
         });

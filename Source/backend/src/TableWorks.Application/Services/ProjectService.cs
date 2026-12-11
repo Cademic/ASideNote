@@ -6,6 +6,7 @@ using ASideNote.Application.DTOs.Notes;
 using ASideNote.Application.DTOs.Projects;
 using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -199,7 +200,7 @@ public sealed class ProjectService : IProjectService
             ?? throw new KeyNotFoundException("Project not found.");
 
         if (project.OwnerId != userId && !project.Members.Any(m => m.UserId == userId))
-            throw new UnauthorizedAccessException("Access denied.");
+            throw new ForbiddenException("Access denied.");
 
         var userRole = project.OwnerId == userId
             ? "Owner"
@@ -364,7 +365,7 @@ public sealed class ProjectService : IProjectService
             var member = await _memberRepo.Query()
                 .FirstOrDefaultAsync(m => m.ProjectId == projectId && m.UserId == userId, cancellationToken);
             if (member is null)
-                throw new UnauthorizedAccessException("Access denied.");
+                throw new ForbiddenException("Access denied.");
 
             member.ShowOnPersonalCalendar = request.ShowOnPersonalCalendar;
             _memberRepo.Update(member);
@@ -449,7 +450,7 @@ public sealed class ProjectService : IProjectService
         var isOwner = await _projectRepo.Query()
             .AnyAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken);
         if (!isOwner)
-            throw new UnauthorizedAccessException("Only the project owner can update member roles.");
+            throw new ForbiddenException("Only the project owner can update member roles.");
 
         var member = await _memberRepo.Query()
             .FirstOrDefaultAsync(m => m.ProjectId == projectId && m.UserId == memberId, cancellationToken)
@@ -465,7 +466,7 @@ public sealed class ProjectService : IProjectService
         var isOwner = await _projectRepo.Query()
             .AnyAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken);
         if (!isOwner)
-            throw new UnauthorizedAccessException("Only the project owner can remove members.");
+            throw new ForbiddenException("Only the project owner can remove members.");
 
         var member = await _memberRepo.Query()
             .FirstOrDefaultAsync(m => m.ProjectId == projectId && m.UserId == memberId, cancellationToken)

@@ -17,4 +17,7 @@ public interface IBoardPresenceService
 
     /// <summary>Remove this connection from a single board (e.g. on LeaveBoard). Returns the userId that left if connection was present.</summary>
     Guid? LeaveBoard(Guid boardId, string connectionId);
+
+    /// <summary>True if this connection (belonging to userId) successfully joined the board via JoinBoard and hasn't left it.</summary>
+    bool IsConnectionInBoard(Guid boardId, string connectionId, Guid userId);
 }

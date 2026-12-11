@@ -57,7 +57,12 @@ builder.Host.UseSerilog((context, loggerConfiguration) =>
 // ---------------------------------------------------------------------------
 // Controllers & API Explorer
 // ---------------------------------------------------------------------------
-builder.Services.AddControllers()
+builder.Services.AddControllers(options =>
+    {
+        // Server-side email verification: 403 { code: "email_unverified" } on [Authorize] endpoints
+        // unless the action is marked [AllowUnverifiedEmail].
+        options.Filters.Add<ASideNote.API.Filters.RequireVerifiedEmailFilter>();
+    })
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.PropertyNameCaseInsensitive = true;
@@ -156,11 +161,16 @@ builder.Services.AddCors(options =>
 // JWT Authentication
 // ---------------------------------------------------------------------------
 var jwtSection = builder.Configuration.GetSection("Jwt");
-var jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET")
-    ?? jwtSection["Secret"]
-    ?? (builder.Environment.IsDevelopment()
-        ? "DEV_ONLY_FALLBACK_SECRET_CHANGE_IN_PRODUCTION_MIN_32_CHARS"
-        : throw new InvalidOperationException("JWT_SECRET environment variable is required in non-development environments."));
+// The signing secret comes ONLY from the JWT_SECRET environment variable (in development the
+// local .env file loaded above sets it). There is deliberately no fallback to appsettings
+// Jwt:Secret or to a hardcoded development value: startup fails fast if it is missing or weak.
+var jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET");
+if (string.IsNullOrWhiteSpace(jwtSecret))
+    throw new InvalidOperationException(
+        "JWT_SECRET environment variable is not set. Set it (at least 32 bytes) in the host environment or your local .env file.");
+if (Encoding.UTF8.GetByteCount(jwtSecret) < 32)
+    throw new InvalidOperationException(
+        "JWT_SECRET is too short. It must be at least 32 bytes (256 bits) for HMAC-SHA256 signing.");
 
 // Single source of truth: write the resolved secret back into configuration so
 // TokenService (and anything else reading Jwt:Secret) uses this same validated
@@ -276,12 +286,14 @@ builder.Services.AddHealthChecks()
 // ---------------------------------------------------------------------------
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient();
+builder.Services.AddMemoryCache();
 
 // ---------------------------------------------------------------------------
 // Repositories & Unit of Work
 // ---------------------------------------------------------------------------
 builder.Services.AddScoped(typeof(IRepository<>), typeof(Repository<>));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+builder.Services.AddScoped<IRefreshTokenStore, RefreshTokenStore>();
 
 // ---------------------------------------------------------------------------
 // Infrastructure Services
@@ -315,6 +327,9 @@ else
 // ---------------------------------------------------------------------------
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IEmailVerificationStatusService, EmailVerificationStatusService>();
+builder.Services.AddScoped<IEmailVerificationSender, EmailVerificationSender>();
+builder.Services.AddSingleton<IDbExceptionClassifier, PostgresDbExceptionClassifier>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<INoteService, NoteService>();
 builder.Services.AddScoped<IIndexCardService, IndexCardService>();

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.BoardConnections;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -54,7 +55,7 @@ public sealed class BoardConnectionService : IBoardConnectionService
     public async Task<BoardConnectionDto> CreateConnectionAsync(Guid userId, CreateBoardConnectionRequest request, CancellationToken cancellationToken = default)
     {
         if (request.BoardId.HasValue && !await _boardAccess.HasWriteAccessAsync(userId, request.BoardId.Value, cancellationToken))
-            throw new UnauthorizedAccessException("You do not have permission to add connections to this board.");
+            throw new ForbiddenException("You do not have permission to add connections to this board.");
 
         var now = DateTime.UtcNow;
         var connection = new BoardConnection

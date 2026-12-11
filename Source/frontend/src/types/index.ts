@@ -51,6 +51,9 @@ export interface UserProfileDto {
   profilePictureKey: string | null;
   bio: string | null;
   usernameChangedAt: string | null;
+  /** False for Google-only accounts with no password; those can't change email yet. Optional until the API ships it. */
+  hasPassword?: boolean;
+  isEmailVerified?: boolean;
 }
 
 export interface UpdateProfileRequest {
@@ -76,6 +79,11 @@ export interface UpdatePreferencesRequest {
 export interface ChangePasswordRequest {
   currentPassword: string;
   newPassword: string;
+}
+
+export interface ChangeEmailRequest {
+  newEmail: string;
+  currentPassword: string;
 }
 
 export interface DeleteAccountRequest {

@@ -2,6 +2,7 @@ using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using ASideNote.API.Filters;
 using ASideNote.Application.DTOs.Auth;
 using ASideNote.Application.Interfaces;
 
@@ -50,6 +51,7 @@ public sealed class AuthController : ControllerBase
     }
 
     [Authorize]
+    [AllowUnverifiedEmail]
     [HttpPost("logout")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Logout(CancellationToken cancellationToken)
@@ -78,6 +80,7 @@ public sealed class AuthController : ControllerBase
     [HttpPost("google")]
     [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> GoogleLogin([FromBody] GoogleLoginRequest request, CancellationToken cancellationToken)
     {
         var result = await _authService.GoogleLoginAsync(request.IdToken, cancellationToken);

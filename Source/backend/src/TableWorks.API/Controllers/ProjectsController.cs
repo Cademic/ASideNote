@@ -61,6 +61,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpGet("{id:guid}", Order = 1)]
     [ProducesResponseType(typeof(ProjectDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetProject(Guid id, CancellationToken cancellationToken)
     {
         var result = await _projectService.GetProjectByIdAsync(_currentUserService.UserId, id, cancellationToken);
@@ -88,6 +89,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPatch("{id:guid}/my-calendar")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> UpdateMyCalendarPreference(Guid id, [FromBody] UpdateMyProjectCalendarPreferenceRequest request, CancellationToken cancellationToken)
     {
         await _projectService.UpdateMyProjectCalendarPreferenceAsync(_currentUserService.UserId, id, request, cancellationToken);
@@ -123,6 +125,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPut("{id:guid}/members/{userId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> UpdateMemberRole(Guid id, Guid userId, [FromBody] UpdateMemberRoleRequest request, CancellationToken cancellationToken)
     {
         await _projectService.UpdateMemberRoleAsync(_currentUserService.UserId, id, userId, request, cancellationToken);
@@ -132,6 +135,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id:guid}/members/{userId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RemoveMember(Guid id, Guid userId, CancellationToken cancellationToken)
     {
         await _projectService.RemoveMemberAsync(_currentUserService.UserId, id, userId, cancellationToken);
@@ -160,6 +164,7 @@ public sealed class ProjectsController : ControllerBase
 
     [HttpGet("{id:guid}/folders")]
     [ProducesResponseType(typeof(IReadOnlyList<ProjectFolderDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetFolders(Guid id, CancellationToken cancellationToken)
     {
         var result = await _projectFolderService.GetFoldersAsync(_currentUserService.UserId, id, cancellationToken);
@@ -169,6 +174,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPost("{id:guid}/folders")]
     [ProducesResponseType(typeof(ProjectFolderDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CreateFolder(Guid id, [FromBody] CreateProjectFolderRequest request, CancellationToken cancellationToken)
     {
         var result = await _projectFolderService.CreateFolderAsync(_currentUserService.UserId, id, request, cancellationToken);
@@ -178,6 +184,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPatch("{id:guid}/folders/{folderId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> UpdateFolder(Guid id, Guid folderId, [FromBody] UpdateProjectFolderRequest request, CancellationToken cancellationToken)
     {
         await _projectFolderService.UpdateFolderAsync(_currentUserService.UserId, id, folderId, request, cancellationToken);
@@ -187,6 +194,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id:guid}/folders/{folderId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeleteFolder(Guid id, Guid folderId, CancellationToken cancellationToken)
     {
         await _projectFolderService.DeleteFolderAsync(_currentUserService.UserId, id, folderId, cancellationToken);
@@ -196,6 +204,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPatch("{id:guid}/boards/{boardId:guid}/folder")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> SetBoardFolder(Guid id, Guid boardId, [FromBody] SetProjectItemFolderRequest request, CancellationToken cancellationToken)
     {
         await _boardService.SetBoardProjectFolderAsync(_currentUserService.UserId, id, boardId, request.FolderId, cancellationToken);
@@ -205,6 +214,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPatch("{id:guid}/notebooks/{notebookId:guid}/folder")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> SetNotebookFolder(Guid id, Guid notebookId, [FromBody] SetProjectItemFolderRequest request, CancellationToken cancellationToken)
     {
         await _notebookService.SetNotebookProjectFolderAsync(_currentUserService.UserId, id, notebookId, request.FolderId, cancellationToken);
@@ -214,6 +224,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPost("{id:guid}/boards/{boardId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> AddBoardToProject(Guid id, Guid boardId, CancellationToken cancellationToken)
     {
         await _boardService.AddBoardToProjectAsync(_currentUserService.UserId, id, boardId, cancellationToken);
@@ -223,6 +234,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id:guid}/boards/{boardId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RemoveBoardFromProject(Guid id, Guid boardId, CancellationToken cancellationToken)
     {
         await _boardService.RemoveBoardFromProjectAsync(_currentUserService.UserId, id, boardId, cancellationToken);
@@ -232,6 +244,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpPost("{id:guid}/notebooks/{notebookId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> AddNotebookToProject(Guid id, Guid notebookId, CancellationToken cancellationToken)
     {
         await _notebookService.AddNotebookToProjectAsync(_currentUserService.UserId, id, notebookId, cancellationToken);
@@ -241,6 +254,7 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id:guid}/notebooks/{notebookId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> RemoveNotebookFromProject(Guid id, Guid notebookId, CancellationToken cancellationToken)
     {
         await _notebookService.RemoveNotebookFromProjectAsync(_currentUserService.UserId, id, notebookId, cancellationToken);

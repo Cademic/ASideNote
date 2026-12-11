@@ -32,6 +32,7 @@ public sealed class BoardConnectionsController : ControllerBase
     [HttpPost]
     [ProducesResponseType(typeof(BoardConnectionDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CreateConnection([FromBody] CreateBoardConnectionRequest request, CancellationToken cancellationToken)
     {
         var result = await _connectionService.CreateConnectionAsync(_currentUserService.UserId, request, cancellationToken);

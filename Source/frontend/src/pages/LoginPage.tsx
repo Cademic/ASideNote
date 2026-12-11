@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Helmet } from "react-helmet-async";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { AuthPageShell } from "../components/auth/AuthPageShell";
@@ -18,6 +18,8 @@ const linkAccentClassName =
 export function LoginPage() {
   const { login, isAuthenticated } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const notice = (location.state as { notice?: string } | null)?.notice ?? null;
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -66,6 +68,11 @@ export function LoginPage() {
         <link rel="canonical" href="https://asidenote.net/login" />
       </Helmet>
       <AuthPageShell subtitle="Sign in to your account">
+      {notice && !error && (
+        <div role="status" className="rounded-lg border border-[var(--land-rule)] bg-[var(--land-white)] p-3 text-sm text-[var(--land-ink)]">
+          {notice}
+        </div>
+      )}
       {error && (
         <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-400">
           {error}

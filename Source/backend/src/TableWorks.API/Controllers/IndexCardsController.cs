@@ -33,6 +33,8 @@ public sealed class IndexCardsController : ControllerBase
     [HttpPost]
     [ProducesResponseType(typeof(IndexCardDetailDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CreateIndexCard([FromBody] CreateIndexCardRequest request, CancellationToken cancellationToken)
     {
         var result = await _indexCardService.CreateIndexCardAsync(_currentUserService.UserId, request, cancellationToken);

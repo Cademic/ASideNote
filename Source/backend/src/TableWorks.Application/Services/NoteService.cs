@@ -4,6 +4,7 @@ using ASideNote.Application.DTOs.Notes;
 using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Helpers;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -18,6 +19,7 @@ public sealed class NoteService : INoteService
     private readonly IUserStorageService _userStorage;
     private readonly IBoardAccessService _boardAccess;
     private readonly IBoardHubBroadcaster _boardHub;
+    private readonly ITagService _tagService;
 
     public NoteService(
         IRepository<Note> noteRepo,
@@ -26,7 +28,8 @@ public sealed class NoteService : INoteService
         IImageStorageService imageStorage,
         IUserStorageService userStorage,
         IBoardAccessService boardAccess,
-        IBoardHubBroadcaster boardHub)
+        IBoardHubBroadcaster boardHub,
+        ITagService tagService)
     {
         _noteRepo = noteRepo;
         _noteTagRepo = noteTagRepo;
@@ -35,6 +38,7 @@ public sealed class NoteService : INoteService
         _userStorage = userStorage;
         _boardAccess = boardAccess;
         _boardHub = boardHub;
+        _tagService = tagService;
     }
 
     public async Task<PaginatedResponse<NoteSummaryDto>> GetNotesAsync(Guid userId, NoteListQuery query, CancellationToken cancellationToken = default)
@@ -114,7 +118,10 @@ public sealed class NoteService : INoteService
     public async Task<NoteDetailDto> CreateNoteAsync(Guid userId, CreateNoteRequest request, CancellationToken cancellationToken = default)
     {
         if (request.BoardId.HasValue && !await _boardAccess.HasWriteAccessAsync(userId, request.BoardId.Value, cancellationToken))
-            throw new UnauthorizedAccessException("You do not have permission to add notes to this board.");
+            throw new ForbiddenException("You do not have permission to add notes to this board.");
+
+        // Only the current user's own tags can be attached (unknown/foreign tag -> 404).
+        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
 
         const double defaultStickyNoteSize = 270.0;
         var width = request.Width ?? request.Height ?? defaultStickyNoteSize;
@@ -144,9 +151,9 @@ public sealed class NoteService : INoteService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // Add tags
-        if (request.TagIds.Count > 0)
+        if (tagIds.Count > 0)
         {
-            foreach (var tagId in request.TagIds)
+            foreach (var tagId in tagIds)
             {
                 await _noteTagRepo.AddAsync(new NoteTag { NoteId = note.Id, TagId = tagId }, cancellationToken);
             }
@@ -181,11 +188,14 @@ public sealed class NoteService : INoteService
     {
         var note = await _noteRepo.Query()
             .Include(n => n.NoteTags)
+                .ThenInclude(nt => nt.Tag)
             .FirstOrDefaultAsync(n => n.Id == noteId, cancellationToken)
             ?? throw new KeyNotFoundException("Note not found.");
 
         if (!await CanWriteNoteAsync(userId, note, cancellationToken))
             throw new KeyNotFoundException("Note not found.");
+
+        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
 
 
         note.Title = request.Title;
@@ -201,12 +211,12 @@ public sealed class NoteService : INoteService
         note.LastSavedAt = DateTime.UtcNow;
         _noteRepo.Update(note);
 
-        // Replace tags
-        var existingTags = note.NoteTags.ToList();
-        foreach (var et in existingTags)
+        // Replace the current user's tags on this note; tags other collaborators attached are left alone.
+        var existingOwnTags = note.NoteTags.Where(nt => nt.Tag?.UserId == userId).ToList();
+        foreach (var et in existingOwnTags.Where(et => !tagIds.Contains(et.TagId)))
             _noteTagRepo.Delete(et);
 
-        foreach (var tagId in request.TagIds)
+        foreach (var tagId in tagIds.Where(id => !note.NoteTags.Any(nt => nt.TagId == id)))
             await _noteTagRepo.AddAsync(new NoteTag { NoteId = noteId, TagId = tagId }, cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -328,9 +338,10 @@ public sealed class NoteService : INoteService
             case "tag":
                 if (request.TagIds is not null)
                 {
+                    var ownedTagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
                     foreach (var note in notes)
                     {
-                        foreach (var tagId in request.TagIds)
+                        foreach (var tagId in ownedTagIds)
                         {
                             if (!note.NoteTags.Any(nt => nt.TagId == tagId))
                             {

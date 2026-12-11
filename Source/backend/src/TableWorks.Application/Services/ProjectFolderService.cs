@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Projects;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -48,14 +49,14 @@ public sealed class ProjectFolderService : IProjectFolderService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null)
-            throw new UnauthorizedAccessException("Access denied.");
+            throw new ForbiddenException("Access denied.");
     }
 
     private async Task EnsureCanEditAsync(Guid userId, Guid projectId, CancellationToken cancellationToken)
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to modify folders in this project.");
+            throw new ForbiddenException("You do not have permission to modify folders in this project.");
     }
 
     public async Task<IReadOnlyList<ProjectFolderDto>> GetFoldersAsync(Guid userId, Guid projectId, CancellationToken cancellationToken = default)

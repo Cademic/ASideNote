@@ -3,7 +3,7 @@ import { useModalDialog } from "../hooks/useModalDialog";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { Save, Loader2, LogOut, Trash2, Lock } from "lucide-react";
-import { getProfile, updateProfile, getPreferences, updatePreferences, changePassword as changePasswordApi, deleteAccount as deleteAccountApi } from "../api/users";
+import { getProfile, updateProfile, getPreferences, updatePreferences, changePassword as changePasswordApi, changeEmail as changeEmailApi, deleteAccount as deleteAccountApi } from "../api/users";
 import { useAuth } from "../context/AuthContext";
 import { usePreferences } from "../context/PreferencesContext";
 import { useThemeContext, resolveTheme, type ThemeMode } from "../context/ThemeContext";
@@ -60,6 +60,12 @@ export function SettingsPage() {
   const [passwordChanging, setPasswordChanging] = useState(false);
   const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState(false);
+
+  // Account actions — change email
+  const [newEmail, setNewEmail] = useState("");
+  const [emailChangePassword, setEmailChangePassword] = useState("");
+  const [emailChanging, setEmailChanging] = useState(false);
+  const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
 
   // Account actions — delete account
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -213,6 +219,50 @@ export function SettingsPage() {
     }
   }
 
+  async function handleChangeEmail(e: React.FormEvent) {
+    e.preventDefault();
+    setEmailChangeError(null);
+    const trimmed = newEmail.trim();
+    if (!trimmed || !emailChangePassword) {
+      setEmailChangeError("Enter a new email and your current password.");
+      return;
+    }
+    if (trimmed.toLowerCase() === email.trim().toLowerCase()) {
+      setEmailChangeError("That's already your email.");
+      return;
+    }
+    setEmailChanging(true);
+    try {
+      const updated = await changeEmailApi({ newEmail: trimmed, currentPassword: emailChangePassword });
+      const nextEmail = updated?.email ?? trimmed;
+      setEmail(nextEmail);
+      setNewEmail("");
+      setEmailChangePassword("");
+      // The server revokes every refresh token on email change, so end the session now instead of
+      // letting it die on the next refresh, and tell the user to verify the new address.
+      await logout();
+      navigate("/login", {
+        replace: true,
+        state: { notice: `We sent a verification link to ${nextEmail}. Verify it, then sign in again.` },
+      });
+    } catch (err: unknown) {
+      const serverMessage =
+        axios.isAxiosError(err) && typeof err.response?.data === "object" && err.response?.data !== null && "message" in err.response.data && typeof (err.response.data as { message?: string }).message === "string"
+          ? (err.response.data as { message: string }).message
+          : null;
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      setEmailChangeError(
+        serverMessage ??
+          (status === 409
+            ? "That email is already in use."
+            : status === 400
+              ? "Your current password is incorrect."
+              : "Failed to change email."),
+      );
+      setEmailChanging(false);
+    }
+  }
+
   function handleLogout() {
     logout();
     navigate("/", { replace: true });
@@ -340,7 +390,7 @@ export function SettingsPage() {
               )}
             </div>
 
-            {/* Email — read-only; contact support to change */}
+            {/* Email — read-only here; changed under Account actions with password confirmation */}
             <div className="group relative">
               <label htmlFor="settings-email" className="mb-1 flex items-center gap-1.5 text-sm font-medium text-foreground">
                 Email
@@ -360,7 +410,7 @@ export function SettingsPage() {
                 role="tooltip"
                 className="pointer-events-none absolute left-0 top-full z-10 mt-1 hidden max-w-[240px] rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground shadow-md group-hover:block"
               >
-                Contact support to change your email.
+                Change your email under Account actions below.
               </div>
               {authUser?.isEmailVerified === false && (
                 <p className="mt-1 text-xs text-foreground/50">Verify your email to unlock all features.</p>
@@ -506,6 +556,67 @@ export function SettingsPage() {
                 Change password
               </button>
             </form>
+
+            {/* Change email — password accounts only; Google-only accounts are blocked this round */}
+            {profile?.hasPassword === false ? (
+              <div className="space-y-1 border-t border-border/60 pt-6">
+                <h3 className="text-sm font-medium text-foreground">Change email</h3>
+                <p className="text-xs text-foreground/50">
+                  Email changes aren&apos;t available yet for accounts that sign in with Google.
+                </p>
+              </div>
+            ) : (
+            <form onSubmit={handleChangeEmail} className="space-y-4 border-t border-border/60 pt-6">
+              <div>
+                <h3 className="text-sm font-medium text-foreground">Change email</h3>
+                <p id="settings-change-email-hint" className="mt-1 text-xs text-foreground/50">
+                  We&apos;ll send a verification link to the new address. You&apos;ll need to verify it before you can keep using ASideNote.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="settings-new-email" className="mb-1 block text-sm text-foreground/70">
+                  New email
+                </label>
+                <input
+                  id="settings-new-email"
+                  type="email"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  autoComplete="email"
+                  aria-describedby="settings-change-email-hint"
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-email-current-password" className="mb-1 block text-sm text-foreground/70">
+                  Current password
+                </label>
+                <input
+                  id="settings-email-current-password"
+                  type="password"
+                  value={emailChangePassword}
+                  onChange={(e) => setEmailChangePassword(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  autoComplete="current-password"
+                  required
+                />
+              </div>
+              {emailChangeError && (
+                <p className="text-sm text-red-500" role="alert">
+                  {emailChangeError}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={emailChanging}
+                className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {emailChanging ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Change email
+              </button>
+            </form>
+            )}
 
             {/* Log out */}
             <div className="border-t border-border/60 pt-6">

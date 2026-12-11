@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Utilities;
 using ASideNote.Core.Entities;
 
 namespace ASideNote.Application.Services;
@@ -29,7 +30,7 @@ public sealed class TokenService : ITokenService
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
-        var effectiveRole = GetEffectiveRole(user.Email, user.Role);
+        var effectiveRole = EffectiveRoleResolver.GetEffectiveRole(_configuration, user.Email, user.IsEmailVerified, user.Role);
 
         var claims = new[]
         {
@@ -48,13 +49,6 @@ public sealed class TokenService : ITokenService
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);
-    }
-
-    private string GetEffectiveRole(string email, string dbRole)
-    {
-        var allowedEmails = _configuration.GetSection("Admin:AllowedEmails").Get<string[]>() ?? [];
-        var adminEmails = new HashSet<string>(allowedEmails, StringComparer.OrdinalIgnoreCase);
-        return adminEmails.Contains(email) ? "Admin" : dbRole;
     }
 
     public string GenerateRefreshToken()

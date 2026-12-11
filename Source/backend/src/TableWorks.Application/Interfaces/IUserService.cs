@@ -8,6 +8,8 @@ public interface IUserService
     Task UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken cancellationToken = default);
     Task<UserPreferencesDto> GetPreferencesAsync(Guid userId, CancellationToken cancellationToken = default);
     Task UpdatePreferencesAsync(Guid userId, UpdatePreferencesRequest request, CancellationToken cancellationToken = default);
+    /// <summary>Changes the email after password confirmation; resets verification, revokes all refresh tokens and sends a new verification email.</summary>
+    Task<UserProfileDto> ChangeEmailAsync(Guid userId, ChangeEmailRequest request, CancellationToken cancellationToken = default);
     Task ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken cancellationToken = default);
     Task DeleteAccountAsync(Guid userId, string? password, CancellationToken cancellationToken = default);
 
@@ -25,4 +27,7 @@ public interface IUserService
     Task<FriendStatusDto?> GetFriendStatusAsync(Guid currentUserId, Guid otherUserId, CancellationToken cancellationToken = default);
 
     Task RecordPresenceAsync(Guid userId, UpdatePresenceRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Username and avatar key for realtime presence lists; null if the user doesn't exist.</summary>
+    Task<UserPresenceDisplayDto?> GetPresenceDisplayAsync(Guid userId, CancellationToken cancellationToken = default);
 }

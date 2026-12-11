@@ -33,6 +33,8 @@ public sealed class NotesController : ControllerBase
     [HttpPost]
     [ProducesResponseType(typeof(NoteDetailDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CreateNote([FromBody] CreateNoteRequest request, CancellationToken cancellationToken)
     {
         var result = await _noteService.CreateNoteAsync(_currentUserService.UserId, request, cancellationToken);
@@ -78,6 +80,7 @@ public sealed class NotesController : ControllerBase
     [HttpPost("bulk")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> BulkAction([FromBody] BulkNoteRequest request, CancellationToken cancellationToken)
     {
         await _noteService.BulkActionAsync(_currentUserService.UserId, request, cancellationToken);

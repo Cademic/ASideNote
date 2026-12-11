@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.BoardImages;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -162,7 +163,7 @@ public sealed class BoardImageService : IBoardImageService
             if (role is "Owner" or "Editor") return;
         }
 
-        throw new UnauthorizedAccessException("You do not have permission to modify this board.");
+        throw new ForbiddenException("You do not have permission to modify this board.");
     }
 
     private async Task<string?> GetProjectRoleAsync(Guid userId, Guid projectId, CancellationToken cancellationToken)

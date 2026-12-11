@@ -13,6 +13,7 @@ import { getProfile } from "../api/users";
 import {
   AUTH_TOKEN_REFRESHED_EVENT,
   AUTH_SESSION_EXPIRED_EVENT,
+  AUTH_EMAIL_UNVERIFIED_EVENT,
   type AuthTokenRefreshedDetail,
 } from "../api/client";
 import type { AuthUser } from "../types";
@@ -78,12 +79,37 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setAccessToken(null);
       setUser(null);
     };
+    // The server is the source of truth for verification: a 403 `email_unverified` flips the cached
+    // flag so ProtectedRoute shows VerifyEmailRequiredPage instead of a broken screen or a logout.
+    const handleEmailUnverified = () => {
+      setUser((prev) => {
+        if (!prev || !prev.isEmailVerified) return prev;
+        const updated = { ...prev, isEmailVerified: false };
+        localStorage.setItem(USER_KEY, JSON.stringify(updated));
+        return updated;
+      });
+    };
+
+    // Another tab rotated the tokens or signed out: follow it so this tab's SignalR hooks use the live token.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY) return;
+      if (event.newValue) {
+        setAccessToken(event.newValue);
+      } else {
+        setAccessToken(null);
+        setUser(null);
+      }
+    };
 
     window.addEventListener(AUTH_TOKEN_REFRESHED_EVENT, handleTokenRefreshed);
     window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, handleSessionExpired);
+    window.addEventListener(AUTH_EMAIL_UNVERIFIED_EVENT, handleEmailUnverified);
+    window.addEventListener("storage", handleStorage);
     return () => {
       window.removeEventListener(AUTH_TOKEN_REFRESHED_EVENT, handleTokenRefreshed);
       window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, handleSessionExpired);
+      window.removeEventListener(AUTH_EMAIL_UNVERIFIED_EVENT, handleEmailUnverified);
+      window.removeEventListener("storage", handleStorage);
     };
   }, []);
 

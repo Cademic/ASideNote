@@ -45,6 +45,7 @@ public sealed class BoardsController : ControllerBase
     [HttpPost]
     [ProducesResponseType(typeof(BoardSummaryDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CreateBoard([FromBody] CreateBoardRequest request, CancellationToken cancellationToken)
     {
         var result = await _boardService.CreateBoardAsync(_currentUserService.UserId, request, cancellationToken);
@@ -111,6 +112,7 @@ public sealed class BoardsController : ControllerBase
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> UpdateBoard(Guid id, [FromBody] UpdateBoardRequest request, CancellationToken cancellationToken)
     {
         await _boardService.UpdateBoardAsync(_currentUserService.UserId, id, request, cancellationToken);
@@ -120,6 +122,7 @@ public sealed class BoardsController : ControllerBase
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeleteBoard(Guid id, CancellationToken cancellationToken)
     {
         await _boardService.DeleteBoardAsync(_currentUserService.UserId, id, cancellationToken);

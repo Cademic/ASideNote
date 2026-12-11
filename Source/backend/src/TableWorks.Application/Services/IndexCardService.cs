@@ -4,6 +4,7 @@ using ASideNote.Application.DTOs.IndexCards;
 using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Helpers;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -18,6 +19,7 @@ public sealed class IndexCardService : IIndexCardService
     private readonly IUserStorageService _userStorage;
     private readonly IBoardAccessService _boardAccess;
     private readonly IBoardHubBroadcaster _boardHub;
+    private readonly ITagService _tagService;
 
     public IndexCardService(
         IRepository<IndexCard> cardRepo,
@@ -26,7 +28,8 @@ public sealed class IndexCardService : IIndexCardService
         IImageStorageService imageStorage,
         IUserStorageService userStorage,
         IBoardAccessService boardAccess,
-        IBoardHubBroadcaster boardHub)
+        IBoardHubBroadcaster boardHub,
+        ITagService tagService)
     {
         _cardRepo = cardRepo;
         _cardTagRepo = cardTagRepo;
@@ -35,6 +38,7 @@ public sealed class IndexCardService : IIndexCardService
         _userStorage = userStorage;
         _boardAccess = boardAccess;
         _boardHub = boardHub;
+        _tagService = tagService;
     }
 
     public async Task<PaginatedResponse<IndexCardSummaryDto>> GetIndexCardsAsync(Guid userId, IndexCardListQuery query, CancellationToken cancellationToken = default)
@@ -114,7 +118,10 @@ public sealed class IndexCardService : IIndexCardService
     public async Task<IndexCardDetailDto> CreateIndexCardAsync(Guid userId, CreateIndexCardRequest request, CancellationToken cancellationToken = default)
     {
         if (request.BoardId.HasValue && !await _boardAccess.HasWriteAccessAsync(userId, request.BoardId.Value, cancellationToken))
-            throw new UnauthorizedAccessException("You do not have permission to add index cards to this board.");
+            throw new ForbiddenException("You do not have permission to add index cards to this board.");
+
+        // Only the current user's own tags can be attached (unknown/foreign tag -> 404).
+        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
 
         var now = DateTime.UtcNow;
         var card = new IndexCard
@@ -140,9 +147,9 @@ public sealed class IndexCardService : IIndexCardService
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // Add tags
-        if (request.TagIds.Count > 0)
+        if (tagIds.Count > 0)
         {
-            foreach (var tagId in request.TagIds)
+            foreach (var tagId in tagIds)
             {
                 await _cardTagRepo.AddAsync(new IndexCardTag { IndexCardId = card.Id, TagId = tagId }, cancellationToken);
             }

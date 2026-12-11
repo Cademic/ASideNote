@@ -1,9 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.Interfaces;
-using ASideNote.Core.Entities;
-using ASideNote.Core.Interfaces;
 using System.Security.Claims;
 
 namespace ASideNote.API.Hubs;
@@ -14,19 +11,36 @@ public sealed class NotebookHub : Hub
     public const string GroupPrefix = "notebook:";
     private readonly INotebookAccessService _notebookAccess;
     private readonly INotebookPresenceService _presence;
-    private readonly IRepository<User> _userRepo;
+    private readonly IUserService _userService;
+    private readonly IEmailVerificationStatusService _emailVerificationStatus;
     private readonly ILogger<NotebookHub> _logger;
 
     public NotebookHub(
         INotebookAccessService notebookAccess,
         INotebookPresenceService presence,
-        IRepository<User> userRepo,
+        IUserService userService,
+        IEmailVerificationStatusService emailVerificationStatus,
         ILogger<NotebookHub> logger)
     {
         _notebookAccess = notebookAccess;
         _presence = presence;
-        _userRepo = userRepo;
+        _userService = userService;
+        _emailVerificationStatus = emailVerificationStatus;
         _logger = logger;
+    }
+
+    public override async Task OnConnectedAsync()
+    {
+        var userId = GetUserId() ?? throw new HubException("Unauthorized");
+
+        var status = await _emailVerificationStatus.GetStatusAsync(userId, Context.ConnectionAborted);
+        if (status != EmailVerificationStatus.Verified)
+        {
+            _logger.LogInformation("NotebookHub: rejected connection for user {UserId} ({Status})", userId, status);
+            throw new HubException(status == EmailVerificationStatus.Unverified ? "email_unverified" : "Unauthorized");
+        }
+
+        await base.OnConnectedAsync();
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
@@ -60,10 +74,8 @@ public sealed class NotebookHub : Hub
 
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupPrefix + notebookId.ToString(), cancellationToken);
 
-        var displayName = await _userRepo.Query()
-            .Where(u => u.Id == userId.Value)
-            .Select(u => u.Username)
-            .FirstOrDefaultAsync(cancellationToken) ?? userId.Value.ToString();
+        var displayName = (await _userService.GetPresenceDisplayAsync(userId.Value, cancellationToken))?.Username
+            ?? userId.Value.ToString();
 
         _presence.AddPresence(notebookId, Context.ConnectionId!, userId.Value, displayName);
 
@@ -90,6 +102,13 @@ public sealed class NotebookHub : Hub
     {
         var userId = GetUserId();
         if (userId is null) return;
+        // Only connections that passed JoinNotebook's read-access check may broadcast to the notebook group.
+        if (!_presence.IsConnectionInNotebook(notebookId, Context.ConnectionId, userId.Value))
+        {
+            _logger.LogDebug("TextCursorPosition: connection for user {UserId} has not joined notebook {NotebookId}; dropped", userId, notebookId);
+            return;
+        }
+
         var groupName = GroupPrefix + notebookId.ToString();
         await Clients.OthersInGroup(groupName).SendAsync("TextCursorPosition", userId.Value, position);
     }

@@ -48,6 +48,7 @@ public sealed class User
     public ICollection<Project> OwnedProjects { get; set; } = new List<Project>();
     public ICollection<ProjectMember> ProjectMemberships { get; set; } = new List<ProjectMember>();
     public ICollection<Folder> Folders { get; set; } = new List<Folder>();
+    public ICollection<Tag> Tags { get; set; } = new List<Tag>();
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();
     public ICollection<AuditLog> AuditLogs { get; set; } = new List<AuditLog>();
     public ICollection<BoardConnection> BoardConnections { get; set; } = new List<BoardConnection>();

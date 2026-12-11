@@ -36,6 +36,7 @@ public sealed class BoardImagesController : ControllerBase
     [ProducesResponseType(typeof(BoardImageSummaryDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CreateImage(Guid boardId, [FromBody] CreateBoardImageRequest request, CancellationToken cancellationToken)
     {
         var result = await _boardImageService.CreateAsync(_currentUserService.UserId, boardId, request, cancellationToken);
@@ -45,6 +46,7 @@ public sealed class BoardImagesController : ControllerBase
     [HttpPatch("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> PatchImage(Guid boardId, Guid id, [FromBody] PatchBoardImageRequest request, CancellationToken cancellationToken)
     {
         await _boardImageService.PatchAsync(_currentUserService.UserId, id, request, cancellationToken);
@@ -54,6 +56,7 @@ public sealed class BoardImagesController : ControllerBase
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> DeleteImage(Guid boardId, Guid id, CancellationToken cancellationToken)
     {
         await _boardImageService.DeleteAsync(_currentUserService.UserId, id, cancellationToken);

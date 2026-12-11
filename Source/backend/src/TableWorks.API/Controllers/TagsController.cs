@@ -13,26 +13,29 @@ namespace ASideNote.API.Controllers;
 public sealed class TagsController : ControllerBase
 {
     private readonly ITagService _tagService;
+    private readonly ICurrentUserService _currentUserService;
 
-    public TagsController(ITagService tagService)
+    public TagsController(ITagService tagService, ICurrentUserService currentUserService)
     {
         _tagService = tagService;
+        _currentUserService = currentUserService;
     }
 
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<TagDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetTags(CancellationToken cancellationToken)
     {
-        var result = await _tagService.GetTagsAsync(cancellationToken);
+        var result = await _tagService.GetTagsAsync(_currentUserService.UserId, cancellationToken);
         return Ok(result);
     }
 
     [HttpPost]
     [ProducesResponseType(typeof(TagDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> CreateTag([FromBody] CreateTagRequest request, CancellationToken cancellationToken)
     {
-        var result = await _tagService.CreateTagAsync(request, cancellationToken);
+        var result = await _tagService.CreateTagAsync(_currentUserService.UserId, request, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, result);
     }
 
@@ -41,7 +44,7 @@ public sealed class TagsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteTag(Guid id, CancellationToken cancellationToken)
     {
-        await _tagService.DeleteTagAsync(id, cancellationToken);
+        await _tagService.DeleteTagAsync(_currentUserService.UserId, id, cancellationToken);
         return Ok();
     }
 }

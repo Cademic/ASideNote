@@ -1,8 +1,8 @@
-using System.IO;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Npgsql;
+using ASideNote.Application.Common.Exceptions;
 
 namespace ASideNote.API.Middleware;
 
@@ -28,100 +28,115 @@ public sealed class ExceptionHandlingMiddleware
         {
             await _next(context);
         }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (context.Response.HasStarted)
         {
-            _logger.LogWarning(exception, "Invalid operation: {Message}", exception.Message);
-
-            context.Response.ContentType = "application/json";
-            context.Response.StatusCode = (int)HttpStatusCode.Conflict;
-
-            var payload = new
+            // Headers/body already sent: we cannot write an error payload. Log and let the server abort the response.
+            _logger.LogError(exception, "Unhandled exception after the response had started; the response cannot be rewritten.");
+            throw;
+        }
+        catch (ForbiddenException exception)
+        {
+            _logger.LogWarning("Forbidden ({Code}): {Message}", exception.Code, exception.Message);
+            await WriteJsonAsync(context, HttpStatusCode.Forbidden, new
+            {
+                code = exception.Code,
+                message = exception.Message
+            });
+        }
+        catch (BadRequestException exception)
+        {
+            _logger.LogInformation("Bad request ({Error}): {Message}", exception.Error, exception.Message);
+            await WriteJsonAsync(context, HttpStatusCode.BadRequest, new
+            {
+                error = exception.Error,
+                message = exception.Message
+            });
+        }
+        catch (ConflictException exception)
+        {
+            _logger.LogWarning("Conflict: {Message}", exception.Message);
+            await WriteJsonAsync(context, HttpStatusCode.Conflict, new
             {
                 error = "Conflict",
                 message = exception.Message
-            };
-
-            await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+            });
+        }
+        catch (InvalidOperationException exception)
+        {
+            _logger.LogWarning(exception, "Invalid operation: {Message}", exception.Message);
+            await WriteJsonAsync(context, HttpStatusCode.Conflict, new
+            {
+                error = "Conflict",
+                message = exception.Message
+            });
         }
         catch (KeyNotFoundException exception)
         {
             _logger.LogWarning(exception, "Not found: {Message}", exception.Message);
-
-            context.Response.ContentType = "application/json";
-            context.Response.StatusCode = (int)HttpStatusCode.NotFound;
-
-            var payload = new
+            await WriteJsonAsync(context, HttpStatusCode.NotFound, new
             {
                 error = "NotFound",
                 message = exception.Message
-            };
-
-            await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+            });
         }
         catch (UnauthorizedAccessException exception)
         {
-            _logger.LogWarning(exception, "Unauthorized: {Message}", exception.Message);
-
-            context.Response.ContentType = "application/json";
-            context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
-
-            var payload = new
+            // Genuine authentication failures only (bad credentials, invalid/expired refresh token).
+            // Permission failures throw ForbiddenException and map to 403 above.
+            _logger.LogWarning("Unauthorized: {Message}", exception.Message);
+            await WriteJsonAsync(context, HttpStatusCode.Unauthorized, new
             {
                 error = "Unauthorized",
                 message = exception.Message
-            };
-
-            await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+            });
         }
         catch (Exception exception)
         {
             _logger.LogError(exception, "Unhandled exception occurred.");
 
-            context.Response.ContentType = "application/json";
-
-            // Missing table (e.g. Notebooks/NotebookPages) = schema out of date; return 503 so deployers know to run migrations
+            // Missing table / column = schema out of date. Return 503 with a generic hint; the raw
+            // PostgreSQL error text is logged only and never sent to the client.
             if (TryGetMissingTableDetails(exception, out var relationMessage))
             {
                 _logger.LogWarning("Database schema is out of date (missing table): {Relation}. Run EF Core migrations. See Docs/Deployment/RunMigrationsOnRender.md", relationMessage);
-                context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
-                var payload = new
+                await WriteJsonAsync(context, HttpStatusCode.ServiceUnavailable, new
                 {
                     error = "ServiceUnavailable",
-                    message = "Database schema is out of date. Please run EF Core migrations (see deployment docs).",
-                    code = "SchemaOutOfDate",
-                    relation = relationMessage
-                };
-                await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+                    message = "The service is temporarily unavailable. Please try again later.",
+                    code = "SchemaOutOfDate"
+                });
                 return;
             }
 
-            // Missing column (e.g. ContentJson, ShowEventsOnMainCalendar) = schema out of date; return 503 with script hint
             if (TryGetMissingColumnDetails(exception, out var columnMessage))
             {
                 _logger.LogWarning("Database schema is out of date (missing column): {Column}. Run scripts/apply-missing-columns.sql", columnMessage);
-                context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
-                var payload = new
+                await WriteJsonAsync(context, HttpStatusCode.ServiceUnavailable, new
                 {
                     error = "ServiceUnavailable",
-                    message = "Database schema is out of date. Run scripts/apply-missing-columns.sql (see Source/backend/scripts/README.md).",
-                    code = "SchemaOutOfDate",
-                    column = columnMessage
-                };
-                await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+                    message = "The service is temporarily unavailable. Please try again later.",
+                    code = "SchemaOutOfDate"
+                });
                 return;
             }
 
-            context.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
-            var defaultPayload = new
+            await WriteJsonAsync(context, HttpStatusCode.InternalServerError, new
             {
                 error = "InternalServerError",
                 message = "An unexpected error occurred."
-            };
-            await context.Response.WriteAsync(JsonSerializer.Serialize(defaultPayload));
+            });
         }
     }
 
-    /// <summary>True if the exception is a PostgreSQL "relation does not exist"; sets relationMessage to the DB error message (e.g. relation "Notebooks" does not exist).</summary>
+    private static async Task WriteJsonAsync(HttpContext context, HttpStatusCode statusCode, object payload)
+    {
+        context.Response.Clear();
+        context.Response.StatusCode = (int)statusCode;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+    }
+
+    /// <summary>True if the exception is a PostgreSQL "relation does not exist"; sets relationMessage to the DB error message (for logging only).</summary>
     private static bool TryGetMissingTableDetails(Exception ex, out string? relationMessage)
     {
         relationMessage = null;
@@ -136,7 +151,7 @@ public sealed class ExceptionHandlingMiddleware
         return false;
     }
 
-    /// <summary>True if the exception is a PostgreSQL "undefined_column" (42703); sets columnMessage to the DB error message.</summary>
+    /// <summary>True if the exception is a PostgreSQL "undefined_column" (42703); sets columnMessage to the DB error message (for logging only).</summary>
     private static bool TryGetMissingColumnDetails(Exception ex, out string? columnMessage)
     {
         columnMessage = null;

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Boards;
 using ASideNote.Application.DTOs.Common;
 using ASideNote.Application.Interfaces;
+using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
 
@@ -142,7 +143,7 @@ public sealed class BoardService : IBoardService
         {
             var role = await GetProjectRoleAsync(userId, request.ProjectId.Value, cancellationToken);
             if (role is null || role == "Viewer")
-                throw new UnauthorizedAccessException("You do not have permission to create boards in this project.");
+                throw new ForbiddenException("You do not have permission to create boards in this project.");
         }
 
         // Check for duplicate name within same user and board type
@@ -223,7 +224,7 @@ public sealed class BoardService : IBoardService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to add boards to this project.");
+            throw new ForbiddenException("You do not have permission to add boards to this project.");
 
         var board = await _boardRepo.Query()
             .FirstOrDefaultAsync(b => b.Id == boardId && b.UserId == userId, cancellationToken)
@@ -240,7 +241,7 @@ public sealed class BoardService : IBoardService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to remove boards from this project.");
+            throw new ForbiddenException("You do not have permission to remove boards from this project.");
 
         var board = await _boardRepo.Query()
             .FirstOrDefaultAsync(b => b.Id == boardId && b.ProjectId == projectId, cancellationToken)
@@ -258,7 +259,7 @@ public sealed class BoardService : IBoardService
     {
         var role = await GetProjectRoleAsync(userId, projectId, cancellationToken);
         if (role is null || role == "Viewer")
-            throw new UnauthorizedAccessException("You do not have permission to move boards in this project.");
+            throw new ForbiddenException("You do not have permission to move boards in this project.");
 
         var board = await _boardRepo.Query()
             .FirstOrDefaultAsync(b => b.Id == boardId && b.ProjectId == projectId, cancellationToken)
@@ -345,6 +346,6 @@ public sealed class BoardService : IBoardService
             if (role is "Owner" or "Editor") return;
         }
 
-        throw new UnauthorizedAccessException("You do not have permission to modify this board.");
+        throw new ForbiddenException("You do not have permission to modify this board.");
     }
 }
