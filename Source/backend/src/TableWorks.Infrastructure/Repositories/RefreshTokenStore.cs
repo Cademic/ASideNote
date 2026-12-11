@@ -54,18 +54,60 @@ public sealed class RefreshTokenStore : IRefreshTokenStore
             .ExecuteUpdateAsync(s => s.SetProperty(rt => rt.ReplacedByTokenId, (Guid?)replacedByTokenId), cancellationToken);
     }
 
-    public async Task RevokeFamilyAsync(Guid familyId, string reason, DateTime now, CancellationToken cancellationToken = default)
+    public async Task RevokeFamilyAsync(Guid userId, Guid familyId, string reason, DateTime now, CancellationToken cancellationToken = default)
     {
         if (!_dbContext.Database.IsRelational())
         {
-            var tokens = await _dbContext.RefreshTokens.Where(rt => rt.FamilyId == familyId && rt.RevokedAt == null).ToListAsync(cancellationToken);
+            var tokens = await _dbContext.RefreshTokens.Where(rt => rt.UserId == userId && rt.FamilyId == familyId && rt.RevokedAt == null).ToListAsync(cancellationToken);
             foreach (var t in tokens) { t.RevokedAt = now; t.RevokedReason = reason; }
             await _dbContext.SaveChangesAsync(cancellationToken);
             return;
         }
 
         await _dbContext.RefreshTokens
-            .Where(rt => rt.FamilyId == familyId && rt.RevokedAt == null)
+            .Where(rt => rt.UserId == userId && rt.FamilyId == familyId && rt.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(rt => rt.RevokedAt, now)
+                .SetProperty(rt => rt.RevokedReason, reason), cancellationToken);
+    }
+
+    public async Task RevokeLegacyTokensAsync(Guid userId, string reason, DateTime now, CancellationToken cancellationToken = default)
+    {
+        // Legacy tokens and their replacement links, for this user only.
+        var userTokens = await _dbContext.RefreshTokens
+            .AsNoTracking()
+            .Where(rt => rt.UserId == userId)
+            .Select(rt => new { rt.Id, rt.FamilyId, rt.ReplacedByTokenId })
+            .ToListAsync(cancellationToken);
+
+        var ids = new HashSet<Guid>(userTokens.Where(t => t.FamilyId == Guid.Empty).Select(t => t.Id));
+        var replacedBy = userTokens.ToDictionary(t => t.Id, t => t.ReplacedByTokenId);
+
+        // Follow the replacement chain (a legacy token rotated into a fresh family, then rotated again, ...).
+        var frontier = new Queue<Guid>(ids);
+        while (frontier.Count > 0)
+        {
+            var current = frontier.Dequeue();
+            if (replacedBy.TryGetValue(current, out var next) && next is Guid nextId && ids.Add(nextId))
+                frontier.Enqueue(nextId);
+        }
+
+        if (ids.Count == 0)
+            return;
+
+        var idList = ids.ToList();
+        if (!_dbContext.Database.IsRelational())
+        {
+            var tokens = await _dbContext.RefreshTokens
+                .Where(rt => rt.UserId == userId && idList.Contains(rt.Id) && rt.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var t in tokens) { t.RevokedAt = now; t.RevokedReason = reason; }
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        await _dbContext.RefreshTokens
+            .Where(rt => rt.UserId == userId && idList.Contains(rt.Id) && rt.RevokedAt == null)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(rt => rt.RevokedAt, now)
                 .SetProperty(rt => rt.RevokedReason, reason), cancellationToken);

@@ -155,4 +155,88 @@ public sealed class RefreshTokenRotationTests
             Assert.Equal("logout", t.RevokedReason);
         });
     }
+
+    private static User AddUser(AppDbContext db)
+    {
+        var user = TestSupport.NewUser();
+        db.Users.Add(user);
+        db.SaveChanges();
+        return user;
+    }
+
+    [Fact]
+    public async Task Refresh_RotatingLegacyToken_StartsFreshFamily_WithNonEmptyFamilyId()
+    {
+        var (service, db, user, _) = Create();
+        var legacy = Seed(db, user.Id, Guid.Empty, "legacy");
+
+        var result = await service.RefreshAsync(new RefreshRequest { RefreshToken = "legacy" });
+
+        var old = await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.Id == legacy.Id);
+        var replacement = await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.TokenHash == "hash:" + result.RefreshToken);
+        Assert.Equal("rotated", old.RevokedReason);
+        Assert.Equal(replacement.Id, old.ReplacedByTokenId);
+        Assert.NotEqual(Guid.Empty, replacement.FamilyId);
+        Assert.Equal(replacement.Id, replacement.FamilyId);
+    }
+
+    [Fact]
+    public async Task Refresh_ReusingLegacyToken_RevokesOnlyThatUsersLegacyTokensAndDescendants()
+    {
+        var (service, db, userA, familyA) = Create();
+        var userB = AddUser(db);
+        var legacyA1 = Seed(db, userA.Id, Guid.Empty, "a-legacy-1");
+        var legacyA2 = Seed(db, userA.Id, Guid.Empty, "a-legacy-2");
+        var legacyB = Seed(db, userB.Id, Guid.Empty, "b-legacy");
+        var normalA = Seed(db, userA.Id, familyA, "a-normal");
+
+        // A rotates one legacy token into a fresh family, then rotates again inside that family.
+        var r1 = await service.RefreshAsync(new RefreshRequest { RefreshToken = "a-legacy-1" });
+        var r2 = await service.RefreshAsync(new RefreshRequest { RefreshToken = r1.RefreshToken });
+
+        // The old legacy token is presented again.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.RefreshAsync(new RefreshRequest { RefreshToken = "a-legacy-1" }));
+
+        var all = await db.RefreshTokens.AsNoTracking().ToListAsync();
+        RefreshToken ById(Guid id) => all.Single(t => t.Id == id);
+        RefreshToken ByRaw(string raw) => all.Single(t => t.TokenHash == "hash:" + raw);
+
+        Assert.NotNull(ById(legacyA1.Id).RevokedAt);
+        Assert.Equal("reuse_detected", ById(legacyA2.Id).RevokedReason);
+        // Descendants of the reused legacy token are revoked even though they moved to a fresh family.
+        // r1 was already revoked by its own rotation, so it keeps "rotated"; what matters is that it is revoked.
+        Assert.NotNull(ByRaw(r1.RefreshToken).RevokedAt);
+        Assert.Equal("rotated", ByRaw(r1.RefreshToken).RevokedReason);
+        Assert.Equal("reuse_detected", ByRaw(r2.RefreshToken).RevokedReason);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.RefreshAsync(new RefreshRequest { RefreshToken = r2.RefreshToken }));
+
+        // Another user's legacy tokens and A's unrelated normal family are untouched.
+        Assert.Null(ById(legacyB.Id).RevokedAt);
+        Assert.Null(ById(normalA.Id).RevokedAt);
+    }
+
+    [Fact]
+    public async Task Refresh_NormalFamilyReuse_RevokesOnlyThatUsersFamily()
+    {
+        var (service, db, userA, familyA) = Create();
+        var userB = AddUser(db);
+        Seed(db, userA.Id, familyA, "a-1");
+        // Same FamilyId value on another user must not be touched (defense in depth).
+        var sameFamilyB = Seed(db, userB.Id, familyA, "b-same-family");
+        var legacyB = Seed(db, userB.Id, Guid.Empty, "b-legacy");
+
+        var rotated = await service.RefreshAsync(new RefreshRequest { RefreshToken = "a-1" });
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.RefreshAsync(new RefreshRequest { RefreshToken = "a-1" }));
+
+        var familyTokensA = await db.RefreshTokens.AsNoTracking().Where(t => t.UserId == userA.Id && t.FamilyId == familyA).ToListAsync();
+        Assert.Equal(2, familyTokensA.Count);
+        Assert.All(familyTokensA, t => Assert.NotNull(t.RevokedAt));
+        Assert.Equal("reuse_detected", familyTokensA.Single(t => t.TokenHash == "hash:" + rotated.RefreshToken).RevokedReason);
+
+        Assert.Null((await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.Id == sameFamilyB.Id)).RevokedAt);
+        Assert.Null((await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.Id == legacyB.Id)).RevokedAt);
+    }
 }

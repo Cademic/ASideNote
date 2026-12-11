@@ -197,7 +197,7 @@ public sealed class AuthService : IAuthService
         // so it may have been stolen. Kill the whole family (every session descended from that login).
         if (storedToken.RevokedAt is not null || storedToken.ReplacedByTokenId is not null)
         {
-            await RevokeFamilyAsync(storedToken.FamilyId, RevokedReasonReuseDetected, cancellationToken);
+            await RevokeFamilyAsync(storedToken.UserId, storedToken.FamilyId, RevokedReasonReuseDetected, cancellationToken);
             _logger.LogWarning("Refresh token reuse detected for user {UserId} (family {FamilyId}); family revoked",
                 storedToken.UserId, storedToken.FamilyId);
             throw new UnauthorizedAccessException("Invalid or expired refresh token.");
@@ -224,7 +224,7 @@ public sealed class AuthService : IAuthService
             if (!claimed)
             {
                 // Someone else rotated it first: treat as reuse.
-                await RevokeFamilyAsync(storedToken.FamilyId, RevokedReasonReuseDetected, ct);
+                await RevokeFamilyAsync(storedToken.UserId, storedToken.FamilyId, RevokedReasonReuseDetected, ct);
                 return false;
             }
 
@@ -232,7 +232,8 @@ public sealed class AuthService : IAuthService
             {
                 Id = newTokenId,
                 UserId = storedToken.UserId,
-                FamilyId = storedToken.FamilyId,
+                // Legacy tokens (FamilyId == Guid.Empty) start a fresh family instead of copying Guid.Empty.
+                FamilyId = storedToken.FamilyId == Guid.Empty ? newTokenId : storedToken.FamilyId,
                 TokenHash = newTokenHash,
                 ExpiresAt = now.AddDays(7),
                 CreatedAt = now
@@ -524,9 +525,15 @@ public sealed class AuthService : IAuthService
         return rawRefreshToken;
     }
 
-    /// <summary>Revokes every still-active token in the family (single UPDATE, committed immediately).</summary>
-    private Task RevokeFamilyAsync(Guid familyId, string reason, CancellationToken cancellationToken) =>
-        _refreshTokenStore.RevokeFamilyAsync(familyId, reason, DateTime.UtcNow, cancellationToken);
+    /// <summary>
+    /// Revokes every still-active token in the user's family (committed immediately). Always scoped to the user,
+    /// so legacy tokens (FamilyId == Guid.Empty) can never revoke another user's tokens. For legacy tokens, the
+    /// user's legacy tokens and everything rotated from them are revoked.
+    /// </summary>
+    private Task RevokeFamilyAsync(Guid userId, Guid familyId, string reason, CancellationToken cancellationToken) =>
+        familyId == Guid.Empty
+            ? _refreshTokenStore.RevokeLegacyTokensAsync(userId, reason, DateTime.UtcNow, cancellationToken)
+            : _refreshTokenStore.RevokeFamilyAsync(userId, familyId, reason, DateTime.UtcNow, cancellationToken);
 
     private async Task<string> GenerateUniqueUsername(string baseName, CancellationToken cancellationToken)
     {

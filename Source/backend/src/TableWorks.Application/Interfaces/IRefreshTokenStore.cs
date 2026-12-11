@@ -9,6 +9,13 @@ public interface IRefreshTokenStore
     /// <summary>Links the rotated token to its replacement.</summary>
     Task SetReplacedByAsync(Guid tokenId, Guid replacedByTokenId, CancellationToken cancellationToken = default);
 
-    /// <summary>Revokes every still-active token in the family with the given reason.</summary>
-    Task RevokeFamilyAsync(Guid familyId, string reason, DateTime now, CancellationToken cancellationToken = default);
+    /// <summary>Revokes every still-active token in the user's family with the given reason. Always scoped to <paramref name="userId"/>.</summary>
+    Task RevokeFamilyAsync(Guid userId, Guid familyId, string reason, DateTime now, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Legacy tokens (FamilyId == Guid.Empty, issued before token families existed): revokes every still-active
+    /// legacy token of this user, plus every token descended from one of them through ReplacedByTokenId
+    /// (rotation moves a legacy token into a fresh family, so descendants live in other families).
+    /// </summary>
+    Task RevokeLegacyTokensAsync(Guid userId, string reason, DateTime now, CancellationToken cancellationToken = default);
 }
