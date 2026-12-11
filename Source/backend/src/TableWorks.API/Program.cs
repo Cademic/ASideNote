@@ -690,10 +690,13 @@ static async Task EnsureNotebooksMigrationHistoryConsistentAsync(
     Microsoft.Extensions.Logging.ILogger logger)
 {
     const string notebooksMigrationId = "20260215120000_AddNotebooksAndNotebookPages";
+    var conn = dbContext.Database.GetDbConnection();
+    // Only close the connection afterwards if we opened it here. Leaving it open makes the
+    // following MigrateAsync fail with "Connection already open" (Npgsql migrator opens it itself).
+    var wasClosed = conn.State == ConnectionState.Closed;
     try
     {
-        var conn = dbContext.Database.GetDbConnection();
-        if (conn.State != ConnectionState.Open)
+        if (wasClosed)
             await conn.OpenAsync();
 
         await using var checkTableCmd = conn.CreateCommand();
@@ -732,6 +735,11 @@ static async Task EnsureNotebooksMigrationHistoryConsistentAsync(
     catch (Exception ex)
     {
         logger.LogDebug(ex, "Could not check/fix Notebooks migration history consistency.");
+    }
+    finally
+    {
+        if (wasClosed && conn.State != ConnectionState.Closed)
+            await conn.CloseAsync();
     }
 }
 
