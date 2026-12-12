@@ -15,6 +15,8 @@ on:
 env:
   DOTNET_VERSION: "8.0.x"
   SOLUTION_PATH: Source/backend/ASideNote.sln
+  # CI-only placeholder so the API host can start for EF tools and tests. Not used anywhere else.
+  JWT_SECRET: "ci-only-placeholder-jwt-secret-not-a-real-key-0123456789"
 
 jobs:
   build-and-test:
