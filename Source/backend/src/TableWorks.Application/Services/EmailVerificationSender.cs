@@ -38,6 +38,8 @@ public sealed class EmailVerificationSender : IEmailVerificationSender
         {
             UserId = user.Id,
             TokenHash = HashToken(rawToken),
+            // Bound to the address it was sent to; VerifyEmailAsync rejects it if the user's email has changed.
+            Email = user.Email,
             ExpiresAt = DateTime.UtcNow.AddHours(24),
             CreatedAt = DateTime.UtcNow
         };

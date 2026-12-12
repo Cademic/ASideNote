@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Text.Json;
 using System.Threading.RateLimiting;
 using System.Text;
@@ -205,6 +205,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     context.Token = accessToken;
                 }
                 return Task.CompletedTask;
+            },
+            // #17: reject tokens revoked by a TokenVersion bump (also applies to SignalR hub connections).
+            OnTokenValidated = async context =>
+            {
+                var validator = context.HttpContext.RequestServices.GetRequiredService<ASideNote.API.Services.TokenVersionValidator>();
+                if (context.Principal is null || !await validator.IsCurrentAsync(context.Principal, context.HttpContext.RequestAborted))
+                    context.Fail("token_revoked");
             }
         };
     });
@@ -238,10 +245,12 @@ builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
+    // Every partition keys on the real client IP (CF-Connecting-IP, then 2nd-from-right X-Forwarded-For,
+    // then the socket address); see ClientIpResolver.
     // Auth endpoints: 10 requests per minute per IP
     options.AddPolicy("auth", context =>
         RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            partitionKey: ASideNote.API.Services.ClientIpResolver.Resolve(context),
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 10,
@@ -257,7 +266,7 @@ builder.Services.AddRateLimiter(options =>
     // still capping scripted/bulk abuse well below what a real client can generate.
     static RateLimitPartition<string> GeneralPartition(HttpContext context) =>
         RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            partitionKey: ASideNote.API.Services.ClientIpResolver.Resolve(context),
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 1200,
@@ -294,6 +303,7 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped(typeof(IRepository<>), typeof(Repository<>));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<IRefreshTokenStore, RefreshTokenStore>();
+builder.Services.AddScoped<IEmailVerificationTokenStore, EmailVerificationTokenStore>();
 
 // ---------------------------------------------------------------------------
 // Infrastructure Services
@@ -341,7 +351,11 @@ builder.Services.AddScoped<ASideNote.Application.Interfaces.IBoardHubBroadcaster
 builder.Services.AddSingleton<IBoardPresenceService, ASideNote.API.Services.BoardPresenceService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<IProjectFolderService, ProjectFolderService>();
-builder.Services.AddScoped<ITagService, TagService>();
+builder.Services.AddScoped<IOwnershipService, OwnershipService>();
+builder.Services.AddScoped<ASideNote.API.Services.TokenVersionValidator>();
+builder.Services.AddSingleton<ASideNote.API.Services.HubConnectionRegistry>();
+builder.Services.AddScoped<ASideNote.Application.Interfaces.IUserSessionRevoker, ASideNote.API.Services.UserSessionRevoker>();
+builder.Services.AddSingleton<IRichTextSanitizer, ASideNote.Infrastructure.Services.RichTextSanitizer>();
 builder.Services.AddScoped<IFolderService, FolderService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IAdminService, AdminService>();
@@ -436,6 +450,10 @@ if (ShouldRunSeedOnly(args))
 // Middleware pipeline
 // ---------------------------------------------------------------------------
 
+// Cloudflare origin lock: first, so it covers every request including SignalR negotiate/websockets.
+// No-op unless ORIGIN_SHARED_SECRET is set; /health and /health/* are exempt.
+app.UseMiddleware<ASideNote.API.Middleware.OriginAuthMiddleware>();
+
 // Swagger: enabled in Development/Staging, restricted in Production
 if (!app.Environment.IsProduction())
 {
@@ -480,6 +498,7 @@ app.Use(async (context, next) =>
     await next();
 });
 
+app.UseMiddleware<ClientIpDiagnosticsMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();

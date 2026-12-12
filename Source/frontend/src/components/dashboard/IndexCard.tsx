@@ -361,7 +361,7 @@ function IndexCardComponent({
         });
       }
     }
-  }, [card.content, card.title, card.tags, isEditing, card.height, card.positionY, isResizing]);
+  }, [card.content, card.title, isEditing, card.height, card.positionY, isResizing]);
 
   const handleDragStop: DraggableEventHandler = (_e, data) => {
     // react-draggable reads props.position right after this callback returns and, in
@@ -809,18 +809,6 @@ function IndexCardComponent({
                     className="note-rich-content index-card-content break-words text-xs text-gray-600"
                     dangerouslySetInnerHTML={{ __html: sanitizeHtml(card.content) }}
                   />
-                )}
-                {card.tags.length > 0 && (
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {card.tags.slice(0, 3).map((tag) => (
-                      <span
-                        key={tag.id}
-                        className="inline-block rounded-full bg-black/10 px-1.5 py-0.5 text-[10px] font-medium text-gray-700"
-                      >
-                        {tag.name}
-                      </span>
-                    ))}
-                  </div>
                 )}
               </div>
             )}

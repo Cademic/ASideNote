@@ -24,5 +24,4 @@ public sealed class IndexCard
     public Folder? Folder { get; set; }
     public Project? Project { get; set; }
     public Board? Board { get; set; }
-    public ICollection<IndexCardTag> IndexCardTags { get; set; } = new List<IndexCardTag>();
 }

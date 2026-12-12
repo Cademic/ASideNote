@@ -320,6 +320,10 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("citext");
+
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -513,21 +517,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.ToTable("IndexCards");
                 });
 
-            modelBuilder.Entity("ASideNote.Core.Entities.IndexCardTag", b =>
-                {
-                    b.Property<Guid>("IndexCardId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("TagId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("IndexCardId", "TagId");
-
-                    b.HasIndex("TagId");
-
-                    b.ToTable("IndexCardTags");
-                });
-
             modelBuilder.Entity("ASideNote.Core.Entities.Note", b =>
                 {
                     b.Property<Guid>("Id")
@@ -599,24 +588,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("Notes");
-                });
-
-            modelBuilder.Entity("ASideNote.Core.Entities.NoteTag", b =>
-                {
-                    b.Property<Guid>("NoteId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("TagId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.HasKey("NoteId", "TagId");
-
-                    b.HasIndex("TagId");
-
-                    b.ToTable("NoteTags");
                 });
 
             modelBuilder.Entity("ASideNote.Core.Entities.Notebook", b =>
@@ -929,34 +900,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.ToTable("RefreshTokens");
                 });
 
-            modelBuilder.Entity("ASideNote.Core.Entities.Tag", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid")
-                        .HasDefaultValueSql("gen_random_uuid()");
-
-                    b.Property<string>("Color")
-                        .HasColumnType("text");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("UserId", "Name")
-                        .IsUnique();
-
-                    b.ToTable("Tags");
-                });
-
             modelBuilder.Entity("ASideNote.Core.Entities.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1016,6 +959,13 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Property<long>("StorageUsedBytes")
                         .HasColumnType("bigint");
 
+                    b.Property<int>("StorageVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TokenVersion")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Username")
                         .IsRequired()
                         .HasColumnType("citext");
@@ -1031,7 +981,10 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.HasIndex("Username")
                         .IsUnique();
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", t =>
+                        {
+                            t.HasCheckConstraint("CK_Users_StorageUsedBytes_NonNegative", "\"StorageUsedBytes\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("ASideNote.Core.Entities.UserPinnedProject", b =>
@@ -1320,25 +1273,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("User");
                 });
 
-            modelBuilder.Entity("ASideNote.Core.Entities.IndexCardTag", b =>
-                {
-                    b.HasOne("ASideNote.Core.Entities.IndexCard", "IndexCard")
-                        .WithMany("IndexCardTags")
-                        .HasForeignKey("IndexCardId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("ASideNote.Core.Entities.Tag", "Tag")
-                        .WithMany("IndexCardTags")
-                        .HasForeignKey("TagId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("IndexCard");
-
-                    b.Navigation("Tag");
-                });
-
             modelBuilder.Entity("ASideNote.Core.Entities.Note", b =>
                 {
                     b.HasOne("ASideNote.Core.Entities.Board", "Board")
@@ -1369,25 +1303,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("User");
-                });
-
-            modelBuilder.Entity("ASideNote.Core.Entities.NoteTag", b =>
-                {
-                    b.HasOne("ASideNote.Core.Entities.Note", "Note")
-                        .WithMany("NoteTags")
-                        .HasForeignKey("NoteId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("ASideNote.Core.Entities.Tag", "Tag")
-                        .WithMany("NoteTags")
-                        .HasForeignKey("TagId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Note");
-
-                    b.Navigation("Tag");
                 });
 
             modelBuilder.Entity("ASideNote.Core.Entities.Notebook", b =>
@@ -1496,17 +1411,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("User");
                 });
 
-            modelBuilder.Entity("ASideNote.Core.Entities.Tag", b =>
-                {
-                    b.HasOne("ASideNote.Core.Entities.User", "User")
-                        .WithMany("Tags")
-                        .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("User");
-                });
-
             modelBuilder.Entity("ASideNote.Core.Entities.UserPinnedProject", b =>
                 {
                     b.HasOne("ASideNote.Core.Entities.Project", "Project")
@@ -1570,16 +1474,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("Notes");
                 });
 
-            modelBuilder.Entity("ASideNote.Core.Entities.IndexCard", b =>
-                {
-                    b.Navigation("IndexCardTags");
-                });
-
-            modelBuilder.Entity("ASideNote.Core.Entities.Note", b =>
-                {
-                    b.Navigation("NoteTags");
-                });
-
             modelBuilder.Entity("ASideNote.Core.Entities.Project", b =>
                 {
                     b.Navigation("Boards");
@@ -1602,13 +1496,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("Boards");
 
                     b.Navigation("Notebooks");
-                });
-
-            modelBuilder.Entity("ASideNote.Core.Entities.Tag", b =>
-                {
-                    b.Navigation("IndexCardTags");
-
-                    b.Navigation("NoteTags");
                 });
 
             modelBuilder.Entity("ASideNote.Core.Entities.User", b =>
@@ -1648,8 +1535,6 @@ namespace ASideNote.Infrastructure.Data.Migrations
                     b.Navigation("SentFriendRequests");
 
                     b.Navigation("StorageItems");
-
-                    b.Navigation("Tags");
                 });
 #pragma warning restore 612, 618
         }

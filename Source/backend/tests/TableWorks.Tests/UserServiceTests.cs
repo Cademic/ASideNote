@@ -43,7 +43,8 @@ public sealed class UserServiceTests
             Mock.Of<IConfiguration>(),
             Mock.Of<ASideNote.Application.Interfaces.IEmailVerificationSender>(),
             Mock.Of<ASideNote.Application.Interfaces.IEmailVerificationStatusService>(),
-            Mock.Of<ASideNote.Application.Interfaces.IDbExceptionClassifier>());
+            Mock.Of<ASideNote.Application.Interfaces.IDbExceptionClassifier>(),
+            Mock.Of<ASideNote.Application.Interfaces.IUserSessionRevoker>());
 
         return (service, dbContext, userId);
     }

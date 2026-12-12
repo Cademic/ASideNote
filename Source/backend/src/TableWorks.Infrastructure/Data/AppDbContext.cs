@@ -13,15 +13,12 @@ public sealed class AppDbContext : DbContext
     public DbSet<Note> Notes => Set<Note>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
-    public DbSet<Tag> Tags => Set<Tag>();
-    public DbSet<NoteTag> NoteTags => Set<NoteTag>();
     public DbSet<Folder> Folders => Set<Folder>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<UserPreferences> UserPreferences => Set<UserPreferences>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<IndexCard> IndexCards => Set<IndexCard>();
-    public DbSet<IndexCardTag> IndexCardTags => Set<IndexCardTag>();
     public DbSet<BoardConnection> BoardConnections => Set<BoardConnection>();
     public DbSet<Board> Boards => Set<Board>();
     public DbSet<BoardImage> BoardImages => Set<BoardImage>();
@@ -57,6 +54,8 @@ public sealed class AppDbContext : DbContext
             entity.Property(x => x.Username).HasColumnType("citext");
             entity.HasIndex(x => x.Email).IsUnique();
             entity.HasIndex(x => x.Username).IsUnique();
+            entity.Property(x => x.StorageVersion).IsConcurrencyToken();
+            entity.ToTable(t => t.HasCheckConstraint("CK_Users_StorageUsedBytes_NonNegative", "\"StorageUsedBytes\" >= 0"));
             entity.HasQueryFilter(u => u.DeletedAt == null);
         });
 
@@ -289,35 +288,6 @@ public sealed class AppDbContext : DbContext
             entity.HasQueryFilter(p => Set<User>().Any(u => u.Id == p.UserId));
         });
 
-        // ----- Tag -----
-        modelBuilder.Entity<Tag>(entity =>
-        {
-            entity.HasKey(x => x.Id);
-            entity.Property(x => x.Id).HasDefaultValueSql("gen_random_uuid()");
-
-            // Tag names are unique per owner; this index also serves UserId lookups.
-            entity.HasIndex(x => new { x.UserId, x.Name }).IsUnique();
-
-            entity.HasOne(x => x.User)
-                .WithMany(x => x.Tags)
-                .HasForeignKey(x => x.UserId)
-                .OnDelete(DeleteBehavior.Cascade);
-
-            entity.HasQueryFilter(t => Set<User>().Any(u => u.Id == t.UserId));
-        });
-
-        // ----- NoteTag -----
-        modelBuilder.Entity<NoteTag>(entity =>
-        {
-            entity.HasKey(x => new { x.NoteId, x.TagId });
-            entity.HasOne(x => x.Note)
-                .WithMany(x => x.NoteTags)
-                .HasForeignKey(x => x.NoteId);
-            entity.HasOne(x => x.Tag)
-                .WithMany(x => x.NoteTags)
-                .HasForeignKey(x => x.TagId);
-        });
-
         // ----- IndexCard -----
         modelBuilder.Entity<IndexCard>(entity =>
         {
@@ -348,18 +318,6 @@ public sealed class AppDbContext : DbContext
                 .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasQueryFilter(c => Set<User>().Any(u => u.Id == c.UserId));
-        });
-
-        // ----- IndexCardTag -----
-        modelBuilder.Entity<IndexCardTag>(entity =>
-        {
-            entity.HasKey(x => new { x.IndexCardId, x.TagId });
-            entity.HasOne(x => x.IndexCard)
-                .WithMany(x => x.IndexCardTags)
-                .HasForeignKey(x => x.IndexCardId);
-            entity.HasOne(x => x.Tag)
-                .WithMany(x => x.IndexCardTags)
-                .HasForeignKey(x => x.TagId);
         });
 
         // ----- Folder -----
@@ -546,6 +504,7 @@ public sealed class AppDbContext : DbContext
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).HasDefaultValueSql("gen_random_uuid()");
 
+            entity.Property(x => x.Email).HasColumnType("citext");
             entity.HasIndex(x => x.TokenHash).IsUnique();
             entity.HasIndex(x => x.UserId);
 

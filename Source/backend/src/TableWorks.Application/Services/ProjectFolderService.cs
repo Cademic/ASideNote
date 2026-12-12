@@ -86,7 +86,7 @@ public sealed class ProjectFolderService : IProjectFolderService
 
         var name = (request.Name ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(name))
-            throw new ArgumentException("Folder name is required.");
+            throw new BadRequestException("Folder name is required.");
 
         // Idempotent: same name (case-insensitive) returns existing folder — avoids 409 on retries/double-submit.
         var existingSameName = await _folderRepo.Query()
@@ -163,7 +163,7 @@ public sealed class ProjectFolderService : IProjectFolderService
         {
             var name = request.Name.Trim();
             if (string.IsNullOrEmpty(name))
-                throw new ArgumentException("Folder name cannot be empty.");
+                throw new BadRequestException("Folder name cannot be empty.");
             folder.Name = name;
         }
 
@@ -176,7 +176,7 @@ public sealed class ProjectFolderService : IProjectFolderService
                     f => f.ProjectId == effectiveProjectId && f.Id != folderId && f.Name.ToLower() == finalName.ToLower(),
                     cancellationToken);
             if (duplicate)
-                throw new InvalidOperationException($"A folder named \"{finalName}\" already exists in this project.");
+                throw new ConflictException($"A folder named \"{finalName}\" already exists in this project.");
         }
 
         var now = DateTime.UtcNow;

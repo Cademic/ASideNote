@@ -69,6 +69,16 @@ public sealed class NotebookService : INotebookService
         return role is not null;
     }
 
+    /// <summary>404 when the caller can't see the notebook at all; 403 when they can see it (project viewer) but not edit it.</summary>
+    private async Task EnsureCanWriteNotebookAsync(Guid userId, Notebook notebook, CancellationToken cancellationToken)
+    {
+        if (await CanWriteNotebookAsync(userId, notebook, cancellationToken))
+            return;
+        if (await CanReadNotebookAsync(userId, notebook, cancellationToken))
+            throw new ForbiddenException("You do not have permission to edit this notebook.");
+        throw new KeyNotFoundException("Notebook not found.");
+    }
+
     private async Task<bool> CanWriteNotebookAsync(Guid userId, Notebook notebook, CancellationToken cancellationToken)
     {
         if (notebook.UserId == userId) return true;
@@ -146,7 +156,7 @@ public sealed class NotebookService : INotebookService
         var count = await _notebookRepo.Query()
             .CountAsync(n => n.UserId == userId, cancellationToken);
         if (count >= MaxNotebooksPerUser)
-            throw new InvalidOperationException("Maximum 5 notebooks allowed. Delete one to create another.");
+            throw new ConflictException("Maximum 5 notebooks allowed. Delete one to create another.");
 
         var now = DateTime.UtcNow;
         var notebook = new Notebook
@@ -181,8 +191,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         notebook.Name = request.Name.Trim();
         notebook.UpdatedAt = DateTime.UtcNow;
@@ -197,8 +206,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         // Optimistic concurrency: only conflict when the server has a *newer* version (modified elsewhere).
         // Allow clock skew by only treating server > client as a conflict, with a small tolerance.
@@ -209,7 +217,7 @@ public sealed class NotebookService : INotebookService
                 : DateTime.SpecifyKind(request.UpdatedAt.Value, DateTimeKind.Utc);
             const int skewSeconds = 5;
             if (notebook.UpdatedAt > clientUpdated.AddSeconds(skewSeconds))
-                throw new InvalidOperationException("Document was modified elsewhere. Reload to get the latest version.");
+                throw new ConflictException("Document was modified elsewhere. Reload to get the latest version.");
         }
 
         var oldUrls = TipTapImageUrls.GetImageUrls(notebook.ContentJson ?? "{}").ToHashSet();
@@ -238,8 +246,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         var urls = TipTapImageUrls.GetImageUrls(notebook.ContentJson ?? "{}");
         foreach (var url in urls)
@@ -259,8 +266,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         notebook.IsPinned = isPinned;
         notebook.PinnedAt = isPinned ? DateTime.UtcNow : null;
@@ -355,8 +361,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         var version = new NotebookVersion
         {
@@ -437,8 +442,7 @@ public sealed class NotebookService : INotebookService
             .FirstOrDefaultAsync(n => n.Id == notebookId, cancellationToken)
             ?? throw new KeyNotFoundException("Notebook not found.");
 
-        if (!await CanWriteNotebookAsync(userId, notebook, cancellationToken))
-            throw new KeyNotFoundException("Notebook not found.");
+        await EnsureCanWriteNotebookAsync(userId, notebook, cancellationToken);
 
         var version = await _versionRepo.Query()
             .Where(v => v.NotebookId == notebookId && v.Id == versionId)

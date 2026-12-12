@@ -1,9 +1,9 @@
+using ASideNote.Application.Common.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Admin;
 using ASideNote.Application.DTOs.Common;
 using ASideNote.Application.DTOs.Notes;
 using ASideNote.Application.DTOs.Projects;
-using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Interfaces;
 using ASideNote.Core.Entities;
 using ASideNote.Core.Interfaces;
@@ -21,6 +21,8 @@ public sealed class AdminService : IAdminService
     private readonly IRepository<CalendarEvent> _calendarEventRepo;
     private readonly IRepository<FriendRequest> _friendRequestRepo;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IRepository<RefreshToken> _refreshTokenRepo;
+    private readonly IUserSessionRevoker _sessionRevoker;
 
     public AdminService(
         IRepository<User> userRepo,
@@ -31,8 +33,12 @@ public sealed class AdminService : IAdminService
         IRepository<Notebook> notebookRepo,
         IRepository<CalendarEvent> calendarEventRepo,
         IRepository<FriendRequest> friendRequestRepo,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IRepository<RefreshToken> refreshTokenRepo,
+        IUserSessionRevoker sessionRevoker)
     {
+        _refreshTokenRepo = refreshTokenRepo;
+        _sessionRevoker = sessionRevoker;
         _userRepo = userRepo;
         _noteRepo = noteRepo;
         _auditLogRepo = auditLogRepo;
@@ -161,7 +167,7 @@ public sealed class AdminService : IAdminService
     public async Task<AdminUserDetailDto> GetUserDetailAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         var user = await _userRepo.Query()
-            .Include(u => u.Notes).ThenInclude(n => n.NoteTags).ThenInclude(nt => nt.Tag)
+            .Include(u => u.Notes)
             .Include(u => u.OwnedProjects).ThenInclude(p => p.Members)
             .Include(u => u.Boards)
             .Include(u => u.Notebooks)
@@ -205,12 +211,6 @@ public sealed class AdminService : IAdminService
                 Title = n.Title,
                 FolderId = n.FolderId,
                 ProjectId = n.ProjectId,
-                Tags = n.NoteTags.Select(nt => new TagDto
-                {
-                    Id = nt.Tag!.Id,
-                    Name = nt.Tag.Name,
-                    Color = nt.Tag.Color
-                }).ToList(),
                 CreatedAt = n.CreatedAt,
                 UpdatedAt = n.UpdatedAt
             }).ToList(),
@@ -267,18 +267,23 @@ public sealed class AdminService : IAdminService
             ?? throw new KeyNotFoundException("User not found.");
 
         if (!request.IsActive && user.Role == "Admin")
-            throw new InvalidOperationException("Cannot ban an admin account.");
+            throw new ConflictException("Cannot ban an admin account.");
 
+        var bumped = user.IsActive && !request.IsActive;
+        if (bumped)
+            user.TokenVersion++; // deactivation revokes outstanding access tokens
         user.IsActive = request.IsActive;
         _userRepo.Update(user);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (bumped)
+            await _sessionRevoker.RevokeUserSessionsAsync(userId, cancellationToken);
     }
 
     public async Task UpdateUserRoleAsync(Guid userId, UpdateUserRoleRequest request, CancellationToken cancellationToken = default)
     {
         var role = request.Role?.Trim() ?? string.Empty;
         if (role != "User" && role != "Admin")
-            throw new ArgumentException("Role must be 'User' or 'Admin'.", nameof(request));
+            throw new BadRequestException("Role must be 'User' or 'Admin'.");
 
         var user = await _userRepo.GetByIdAsync(userId, cancellationToken)
             ?? throw new KeyNotFoundException("User not found.");
@@ -287,12 +292,17 @@ public sealed class AdminService : IAdminService
         {
             var adminCount = await _userRepo.Query().CountAsync(u => u.Role == "Admin", cancellationToken);
             if (adminCount <= 1)
-                throw new InvalidOperationException("Cannot demote the last admin.");
+                throw new ConflictException("Cannot demote the last admin.");
         }
 
+        var bumped = user.Role != role;
+        if (bumped)
+            user.TokenVersion++; // role change revokes tokens carrying the old role
         user.Role = role;
         _userRepo.Update(user);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (bumped)
+            await _sessionRevoker.RevokeUserSessionsAsync(userId, cancellationToken);
     }
 
     public async Task DeleteUserAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -301,10 +311,26 @@ public sealed class AdminService : IAdminService
             ?? throw new KeyNotFoundException("User not found.");
 
         if (user.Role == "Admin")
-            throw new InvalidOperationException("Cannot delete an admin account.");
+            throw new ConflictException("Cannot delete an admin account.");
 
-        _userRepo.Delete(user);
+        // #10: soft delete, mirroring UserService.DeleteAccountAsync. Never hard-delete (no cascades).
+        var now = DateTime.UtcNow;
+        user.DeletedAt = now;
+        user.TokenVersion++;
+        _userRepo.Update(user);
+
+        var activeTokens = await _refreshTokenRepo.Query()
+            .Where(rt => rt.UserId == userId && rt.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var token in activeTokens)
+        {
+            token.RevokedAt = now;
+            token.RevokedReason = "account_deleted";
+            _refreshTokenRepo.Update(token);
+        }
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _sessionRevoker.RevokeUserSessionsAsync(userId, cancellationToken);
     }
 
     public async Task RemoveUserFriendAsync(Guid userId, Guid friendId, CancellationToken cancellationToken = default)
@@ -313,7 +339,7 @@ public sealed class AdminService : IAdminService
             .FirstOrDefaultAsync(f => (f.RequesterId == userId && f.ReceiverId == friendId) || (f.RequesterId == friendId && f.ReceiverId == userId), cancellationToken)
             ?? throw new KeyNotFoundException("Friend relationship not found.");
         if (request.Status != FriendRequestStatus.Accepted)
-            throw new InvalidOperationException("These users are not friends.");
+            throw new ConflictException("These users are not friends.");
 
         request.Status = FriendRequestStatus.Rejected;
         request.RespondedAt = DateTime.UtcNow;

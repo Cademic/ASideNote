@@ -2,6 +2,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using ASideNote.Application.Interfaces;
 using System.Security.Claims;
+using System.Globalization;
+using ASideNote.API.Services;
+using ASideNote.Application.Services;
 
 namespace ASideNote.API.Hubs;
 
@@ -14,14 +17,17 @@ public sealed class NotebookHub : Hub
     private readonly IUserService _userService;
     private readonly IEmailVerificationStatusService _emailVerificationStatus;
     private readonly ILogger<NotebookHub> _logger;
+    private readonly HubConnectionRegistry _connections;
 
     public NotebookHub(
         INotebookAccessService notebookAccess,
         INotebookPresenceService presence,
         IUserService userService,
         IEmailVerificationStatusService emailVerificationStatus,
-        ILogger<NotebookHub> logger)
+        ILogger<NotebookHub> logger,
+        HubConnectionRegistry connections)
     {
+        _connections = connections;
         _notebookAccess = notebookAccess;
         _presence = presence;
         _userService = userService;
@@ -40,6 +46,12 @@ public sealed class NotebookHub : Hub
             throw new HubException(status == EmailVerificationStatus.Unverified ? "email_unverified" : "Unauthorized");
         }
 
+        // Track the connection so it can be aborted if the user's TokenVersion is bumped while it's open.
+        var tvRaw = Context.User?.FindFirst(TokenService.TokenVersionClaim)?.Value;
+        var tokenVersion = tvRaw is not null && int.TryParse(tvRaw, NumberStyles.None, CultureInfo.InvariantCulture, out var tv) ? tv : 0;
+        var abort = Context.Abort;
+        _connections.Register(Context.ConnectionId, userId, tokenVersion, abort);
+
         await base.OnConnectedAsync();
     }
 
@@ -52,6 +64,7 @@ public sealed class NotebookHub : Hub
             if (userId.HasValue)
                 await Clients.Group(GroupPrefix + notebookId.ToString()).SendAsync("UserLeft", userId.Value);
         }
+        _connections.Unregister(Context.ConnectionId);
         await base.OnDisconnectedAsync(exception);
     }
 

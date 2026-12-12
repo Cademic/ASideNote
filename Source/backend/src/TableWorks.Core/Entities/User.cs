@@ -42,13 +42,18 @@ public sealed class User
     /// <summary>Storage limit in bytes (default 500 MB).</summary>
     public long StorageLimitBytes { get; set; } = 524_288_000;
 
+    /// <summary>Bumped whenever StorageUsedBytes changes; optimistic concurrency token for quota updates.</summary>
+    public int StorageVersion { get; set; }
+
+    /// <summary>Embedded in access tokens; bump to invalidate every issued JWT for this user.</summary>
+    public int TokenVersion { get; set; }
+
     public UserPreferences? Preferences { get; set; }
     public ICollection<Note> Notes { get; set; } = new List<Note>();
     public ICollection<IndexCard> IndexCards { get; set; } = new List<IndexCard>();
     public ICollection<Project> OwnedProjects { get; set; } = new List<Project>();
     public ICollection<ProjectMember> ProjectMemberships { get; set; } = new List<ProjectMember>();
     public ICollection<Folder> Folders { get; set; } = new List<Folder>();
-    public ICollection<Tag> Tags { get; set; } = new List<Tag>();
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();
     public ICollection<AuditLog> AuditLogs { get; set; } = new List<AuditLog>();
     public ICollection<BoardConnection> BoardConnections { get; set; } = new List<BoardConnection>();

@@ -89,6 +89,8 @@ public sealed class BoardConnectionService : IBoardConnectionService
         }
         else if (!await _boardAccess.HasWriteAccessAsync(userId, connection.BoardId.Value, cancellationToken))
         {
+            if (await _boardAccess.HasReadAccessAsync(userId, connection.BoardId.Value, cancellationToken))
+                throw new ForbiddenException("You do not have permission to remove connections from this board.");
             throw new KeyNotFoundException("Connection not found.");
         }
 

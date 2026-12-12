@@ -229,19 +229,12 @@ export interface CreateNotebookVersionRequest {
 
 // --- Note DTOs ---
 
-export interface NoteTagDto {
-  id: string;
-  name: string;
-  color: string | null;
-}
-
 export interface NoteSummaryDto {
   id: string;
   title: string | null;
   content: string;
   folderId: string | null;
   projectId: string | null;
-  tags: NoteTagDto[];
   createdAt: string;
   updatedAt: string;
   positionX: number | null;
@@ -262,7 +255,6 @@ export interface CreateNoteRequest {
   folderId?: string;
   projectId?: string;
   boardId?: string;
-  tagIds?: string[];
   positionX?: number;
   positionY?: number;
   width?: number;
@@ -358,7 +350,6 @@ export interface IndexCardSummaryDto {
   content: string;
   folderId: string | null;
   projectId: string | null;
-  tags: NoteTagDto[];
   createdAt: string;
   updatedAt: string;
   positionX: number | null;
@@ -379,7 +370,6 @@ export interface CreateIndexCardRequest {
   folderId?: string;
   projectId?: string;
   boardId?: string;
-  tagIds?: string[];
   positionX?: number;
   positionY?: number;
   width?: number;

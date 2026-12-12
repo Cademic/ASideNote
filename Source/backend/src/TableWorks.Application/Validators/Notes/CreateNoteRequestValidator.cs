@@ -8,6 +8,11 @@ public sealed class CreateNoteRequestValidator : AbstractValidator<CreateNoteReq
 {
     public CreateNoteRequestValidator()
     {
+
+        RuleFor(x => x.ProjectId).NotEqual(Guid.Empty).When(x => x.ProjectId.HasValue);
+
+        RuleFor(x => x.FolderId).NotEqual(Guid.Empty).When(x => x.FolderId.HasValue);
+
         RuleFor(x => x.Title)
             .MaximumLength(500).WithMessage("Title must not exceed 500 characters.");
 

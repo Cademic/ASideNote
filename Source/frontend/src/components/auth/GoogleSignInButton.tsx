@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../../api/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -6,6 +7,8 @@ const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undef
 
 interface GoogleSignInButtonProps {
   onError: (message: string) => void;
+  /** Runs after a successful sign-in instead of navigating to the dashboard (e.g. re-auth over the current page). */
+  onSuccess?: () => void;
 }
 
 interface GoogleCredentialResponse {
@@ -40,7 +43,7 @@ declare global {
   }
 }
 
-export function GoogleSignInButton({ onError }: GoogleSignInButtonProps) {
+export function GoogleSignInButton({ onError, onSuccess }: GoogleSignInButtonProps) {
   const { googleLogin } = useAuth();
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -60,11 +63,11 @@ export function GoogleSignInButton({ onError }: GoogleSignInButtonProps) {
       setIsLoading(true);
       try {
         await googleLogin(response.credential);
-        navigate("/dashboard", { replace: true });
+        if (onSuccess) onSuccess();
+        else navigate("/dashboard", { replace: true });
       } catch (err: unknown) {
         if (err && typeof err === "object" && "response" in err) {
-          const axiosErr = err as { response?: { data?: { message?: string } } };
-          onError(axiosErr.response?.data?.message ?? "Google sign-in failed.");
+          onError(getApiErrorMessage(err, "Google sign-in failed."));
         } else {
           onError("Google sign-in failed. Please try again.");
         }
@@ -72,7 +75,7 @@ export function GoogleSignInButton({ onError }: GoogleSignInButtonProps) {
         setIsLoading(false);
       }
     },
-    [googleLogin, navigate, onError],
+    [googleLogin, navigate, onError, onSuccess],
   );
 
   useEffect(() => {

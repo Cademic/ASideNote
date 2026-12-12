@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -175,8 +176,7 @@ export function AdminPage() {
       fetchStats();
     } catch (err) {
       setActionError(
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
-          "Failed to update status."
+        getApiErrorMessage(err, "Failed to update status.")
       );
     }
   }
@@ -192,8 +192,7 @@ export function AdminPage() {
       fetchUsers();
     } catch (err) {
       setActionError(
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
-          "Failed to update role."
+        getApiErrorMessage(err, "Failed to update role.")
       );
     }
   }

@@ -1,5 +1,6 @@
 using FluentValidation;
 using ASideNote.Application.DTOs.Notes;
+using ASideNote.Application.Validators.Common;
 
 namespace ASideNote.Application.Validators.Notes;
 
@@ -8,12 +9,16 @@ public sealed class BulkNoteRequestValidator : AbstractValidator<BulkNoteRequest
     public BulkNoteRequestValidator()
     {
         RuleFor(x => x.NoteIds)
-            .NotEmpty().WithMessage("At least one note ID is required.");
+            .NotEmpty().WithMessage("At least one note ID is required.")
+            .Must(ids => ids.Count <= ValidationLimits.MaxBulkIds)
+            .WithMessage($"At most {ValidationLimits.MaxBulkIds} note IDs per request.")
+            .Must(ids => ids.All(id => id != Guid.Empty))
+            .WithMessage("Note IDs must not be empty GUIDs.");
 
         RuleFor(x => x.Action)
             .NotEmpty().WithMessage("Action is required.")
-            .Must(a => a is "delete" or "move" or "tag")
-            .WithMessage("Action must be delete, move, or tag.");
+            .Must(a => a is "delete" or "move")
+            .WithMessage("Action must be delete or move.");
 
         When(x => x.Action == "move", () =>
         {
@@ -21,12 +26,5 @@ public sealed class BulkNoteRequestValidator : AbstractValidator<BulkNoteRequest
                 .NotNull().WithMessage("FolderId is required for move action.");
         });
 
-        When(x => x.Action == "tag", () =>
-        {
-            RuleFor(x => x.TagIds)
-                .NotNull().WithMessage("TagIds is required for tag action.")
-                .Must(t => t != null && t.Count > 0)
-                .WithMessage("At least one tag ID is required for tag action.");
-        });
     }
 }

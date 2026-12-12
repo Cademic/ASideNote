@@ -1,9 +1,10 @@
 import { Navigate, Outlet } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { VerifyEmailRequiredPage } from "../../pages/VerifyEmailRequiredPage";
+import { SessionExpiredDialog } from "./SessionExpiredDialog";
 
 export function ProtectedRoute() {
-  const { isAuthenticated, isEmailVerified, isLoading } = useAuth();
+  const { isAuthenticated, isEmailVerified, isLoading, sessionExpired } = useAuth();
 
   if (isLoading) {
     return (
@@ -16,7 +17,8 @@ export function ProtectedRoute() {
     );
   }
 
-  if (!isAuthenticated) {
+  // An expired session keeps the page mounted (with its unsaved edits) under the sign-in dialog.
+  if (!isAuthenticated && !sessionExpired) {
     return <Navigate to="/login" replace />;
   }
 
@@ -24,5 +26,10 @@ export function ProtectedRoute() {
     return <VerifyEmailRequiredPage />;
   }
 
-  return <Outlet />;
+  return (
+    <>
+      <Outlet />
+      {sessionExpired && <SessionExpiredDialog />}
+    </>
+  );
 }

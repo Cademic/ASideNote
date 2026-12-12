@@ -4,7 +4,6 @@ using ASideNote.Application.DTOs.Boards;
 using ASideNote.Application.DTOs.Notebooks;
 using ASideNote.Application.DTOs.Notes;
 using ASideNote.Application.DTOs.Projects;
-using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Interfaces;
 using ASideNote.Application.Common.Exceptions;
 using ASideNote.Core.Entities;
@@ -52,6 +51,19 @@ public sealed class ProjectService : IProjectService
         {
             return await GetProjectsWithoutPinningAsync(userId, query, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Error for an owner-only action the caller can't perform: 403 when they are a member (they can see the
+    /// project, so hiding it gains nothing), 404 when they can't see the project at all.
+    /// </summary>
+    private async Task<Exception> OwnerOnlyDeniedAsync(Guid userId, Guid projectId, CancellationToken cancellationToken)
+    {
+        var isMember = await _projectRepo.Query()
+            .AnyAsync(p => p.Id == projectId && p.Members.Any(m => m.UserId == userId), cancellationToken);
+        return isMember
+            ? new ForbiddenException("Only the project owner can do this.")
+            : new KeyNotFoundException("Project not found.");
     }
 
     private static bool IsPinningTableMissing(Exception ex)
@@ -155,7 +167,7 @@ public sealed class ProjectService : IProjectService
         var nameExists = await _projectRepo.Query()
             .AnyAsync(p => p.OwnerId == userId && p.Name == request.Name, cancellationToken);
         if (nameExists)
-            throw new InvalidOperationException($"You already have a project named \"{request.Name}\".");
+            throw new ConflictException($"You already have a project named \"{request.Name}\".");
 
         var now = DateTime.UtcNow;
         var project = new Project
@@ -194,7 +206,7 @@ public sealed class ProjectService : IProjectService
             .Include(p => p.Boards)
             .Include(p => p.Notebooks)
             .Include(p => p.ProjectFolders)
-            .Include(p => p.Notes).ThenInclude(n => n.NoteTags).ThenInclude(nt => nt.Tag)
+            .Include(p => p.Notes)
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken)
             ?? throw new KeyNotFoundException("Project not found.");
@@ -276,12 +288,6 @@ public sealed class ProjectService : IProjectService
                 Title = n.Title,
                 FolderId = n.FolderId,
                 ProjectId = n.ProjectId,
-                Tags = n.NoteTags.Select(nt => new TagDto
-                {
-                    Id = nt.Tag!.Id,
-                    Name = nt.Tag.Name,
-                    Color = nt.Tag.Color
-                }).ToList(),
                 CreatedAt = n.CreatedAt,
                 UpdatedAt = n.UpdatedAt
             }).ToList()
@@ -292,7 +298,7 @@ public sealed class ProjectService : IProjectService
     {
         var project = await _projectRepo.Query()
             .FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken)
-            ?? throw new KeyNotFoundException("Project not found or access denied.");
+            ?? throw await OwnerOnlyDeniedAsync(userId, projectId, cancellationToken);
 
         project.Name = request.Name;
         project.Description = request.Description;
@@ -313,7 +319,7 @@ public sealed class ProjectService : IProjectService
         if (request.AutoProgressEnabled == true)
         {
             if (!project.StartDate.HasValue || !project.EndDate.HasValue)
-                throw new InvalidOperationException(
+                throw new BadRequestException(
                     "Auto progress requires both a start date and an end date. Set time constraints first.");
 
             project.AutoProgressEnabled = true;
@@ -378,7 +384,7 @@ public sealed class ProjectService : IProjectService
     {
         var project = await _projectRepo.Query()
             .FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken)
-            ?? throw new KeyNotFoundException("Project not found or access denied.");
+            ?? throw await OwnerOnlyDeniedAsync(userId, projectId, cancellationToken);
 
         _projectRepo.Delete(project);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -388,7 +394,7 @@ public sealed class ProjectService : IProjectService
     {
         var project = await _projectRepo.Query()
             .FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken)
-            ?? throw new KeyNotFoundException("Project not found or access denied.");
+            ?? throw await OwnerOnlyDeniedAsync(userId, projectId, cancellationToken);
 
         User? invitedUser = null;
         if (request.UserId.HasValue)
@@ -406,7 +412,7 @@ public sealed class ProjectService : IProjectService
         var alreadyMember = await _memberRepo.Query()
             .AnyAsync(m => m.ProjectId == projectId && m.UserId == invitedUser.Id, cancellationToken);
         if (alreadyMember)
-            throw new InvalidOperationException("User is already a member of this project.");
+            throw new ConflictException("User is already a member of this project.");
 
         var member = new ProjectMember
         {
@@ -483,7 +489,7 @@ public sealed class ProjectService : IProjectService
             ?? throw new KeyNotFoundException("Project not found.");
 
         if (project.OwnerId == userId)
-            throw new InvalidOperationException("Project owners cannot leave. Delete the project or transfer ownership instead.");
+            throw new ConflictException("Project owners cannot leave. Delete the project or transfer ownership instead.");
 
         var member = await _memberRepo.Query()
             .FirstOrDefaultAsync(m => m.ProjectId == projectId && m.UserId == userId, cancellationToken)
@@ -498,13 +504,13 @@ public sealed class ProjectService : IProjectService
         var project = await _projectRepo.Query()
             .Include(p => p.Members)
             .FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerId == userId, cancellationToken)
-            ?? throw new KeyNotFoundException("Project not found or access denied.");
+            ?? throw await OwnerOnlyDeniedAsync(userId, projectId, cancellationToken);
 
         if (request.NewOwnerId == userId)
-            throw new InvalidOperationException("You already own this project.");
+            throw new ConflictException("You already own this project.");
 
         var newOwnerMembership = project.Members.FirstOrDefault(m => m.UserId == request.NewOwnerId)
-            ?? throw new InvalidOperationException("The new owner must be an existing project member.");
+            ?? throw new ConflictException("The new owner must be an existing project member.");
 
         var previousOwnerId = project.OwnerId;
 

@@ -1,3 +1,4 @@
+using ASideNote.Application.Common.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.CalendarEvents;
 using ASideNote.Application.Services;
@@ -70,7 +71,7 @@ public sealed class CalendarEventServiceTests
 
         var request = NewRequest(projectId, new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateEventAsync(userId, request));
+        await Assert.ThrowsAsync<ConflictException>(() => service.CreateEventAsync(userId, request));
     }
 
     [Fact]
@@ -83,7 +84,7 @@ public sealed class CalendarEventServiceTests
             new DateTime(2026, 6, 29, 12, 0, 0, DateTimeKind.Utc),
             new DateTime(2026, 7, 2, 12, 0, 0, DateTimeKind.Utc));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateEventAsync(userId, request));
+        await Assert.ThrowsAsync<ConflictException>(() => service.CreateEventAsync(userId, request));
     }
 
     [Fact]
@@ -140,7 +141,7 @@ public sealed class CalendarEventServiceTests
         request.RecurrenceFrequency = "Weekly";
         request.RecurrenceEndDate = null;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateEventAsync(userId, request));
+        await Assert.ThrowsAsync<ConflictException>(() => service.CreateEventAsync(userId, request));
     }
 
     [Fact]
@@ -152,7 +153,7 @@ public sealed class CalendarEventServiceTests
         request.RecurrenceFrequency = "Weekly";
         request.RecurrenceEndDate = new DateTime(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateEventAsync(userId, request));
+        await Assert.ThrowsAsync<ConflictException>(() => service.CreateEventAsync(userId, request));
     }
 
     [Fact]
@@ -186,6 +187,6 @@ public sealed class CalendarEventServiceTests
             EventType = "Event",
         };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateEventAsync(userId, created.Id, update));
+        await Assert.ThrowsAsync<ConflictException>(() => service.UpdateEventAsync(userId, created.Id, update));
     }
 }
