@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
 
@@ -15,8 +16,7 @@ export function VerifyEmailRequiredPage() {
       setMessage("Verification email sent! Check your inbox.");
     } catch (err: unknown) {
       if (err && typeof err === "object" && "response" in err) {
-        const axiosErr = err as { response?: { data?: { message?: string } } };
-        setMessage(axiosErr.response?.data?.message ?? "Failed to resend. Please try again later.");
+        setMessage(getApiErrorMessage(err, "Failed to resend. Please try again later."));
       } else {
         setMessage("An unexpected error occurred.");
       }

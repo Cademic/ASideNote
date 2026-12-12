@@ -9,24 +9,9 @@
          user toggles the theme at runtime. Keep the two colors in sync with
          THEME_COLOR_* in src/context/ThemeContext.tsx. -->
     <meta name="theme-color" content="#f7f2e9" />
-    <!-- Keep in sync with STORAGE_KEY in src/context/ThemeContext.tsx. Runs before
-         any CSS loads so the browser's default canvas color-scheme (and Tailwind's
-         .dark class) are correct on first paint, instead of flashing white/light. -->
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem("asidenote.theme");
-          var isDark =
-            stored === "dark" ||
-            (stored !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.classList.toggle("dark", isDark);
-          document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-          var themeMeta = document.querySelector('meta[name="theme-color"]');
-          if (themeMeta) themeMeta.setAttribute("content", isDark ? "#0d0d0d" : "#f7f2e9");
-        } catch (e) {}
-      })();
-    </script>
+    <!-- Sets the theme before first paint; see the comment in public/theme-init.js. External
+         (not inline) so the CSP can keep script-src 'self'. -->
+    <script src="/theme-init.js"></script>
     <link rel="canonical" href="https://asidenote.net/" />
     <link rel="icon" type="image/ico" href="/favicon.ico" />
 

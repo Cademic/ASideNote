@@ -24,12 +24,14 @@ public sealed class AuthController : ControllerBase
     }
 
     [HttpPost("register")]
-    [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(RegisterResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken cancellationToken)
     {
+        // 202 with the same body for a new account and an already-registered email (no enumeration).
         var result = await _authService.RegisterAsync(request, cancellationToken);
-        return StatusCode(StatusCodes.Status201Created, result);
+        return StatusCode(StatusCodes.Status202Accepted, result);
     }
 
     [HttpPost("login")]

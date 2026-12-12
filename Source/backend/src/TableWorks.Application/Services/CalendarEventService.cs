@@ -1,3 +1,4 @@
+using ASideNote.Application.Common.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.CalendarEvents;
 using ASideNote.Application.Interfaces;
@@ -258,7 +259,7 @@ public sealed class CalendarEventService : ICalendarEventService
         if (recurrenceFrequency is not null)
         {
             if (recurrenceEndDate is null)
-                throw new InvalidOperationException(
+                throw new ConflictException(
                     "A repeating event in a project calendar must have an end date on or before the project's end date.");
 
             var occurrenceDuration = endDate.HasValue ? endDate.Value - startDate : TimeSpan.Zero;
@@ -266,7 +267,7 @@ public sealed class CalendarEventService : ICalendarEventService
         }
 
         if (lastDay > projectEnd.Date)
-            throw new InvalidOperationException(
+            throw new ConflictException(
                 $"Event cannot extend past the project's end date ({projectEnd:yyyy-MM-dd}).");
     }
 

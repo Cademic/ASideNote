@@ -42,7 +42,8 @@ public sealed class ChangeEmailTests
             new ConfigurationBuilder().Build(),
             sender.Object,
             status.Object,
-            Mock.Of<IDbExceptionClassifier>());
+            Mock.Of<IDbExceptionClassifier>(),
+            Mock.Of<IUserSessionRevoker>());
 
         return new Ctx(service, db, sender, status);
     }

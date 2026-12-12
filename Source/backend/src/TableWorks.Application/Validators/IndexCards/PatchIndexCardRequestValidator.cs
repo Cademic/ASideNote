@@ -8,6 +8,7 @@ public sealed class PatchIndexCardRequestValidator : AbstractValidator<PatchInde
 {
     public PatchIndexCardRequestValidator()
     {
+
         RuleFor(x => x.Title)
             .MaximumLength(500).WithMessage("Title must not exceed 500 characters.")
             .When(x => x.PatchTitle);

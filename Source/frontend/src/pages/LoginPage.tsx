@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useState, type FormEvent } from "react";
 import { Helmet } from "react-helmet-async";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
@@ -50,7 +51,7 @@ export function LoginPage() {
         if (axiosErr.response?.status === 401) {
           setError("Invalid email or password.");
         } else {
-          setError(axiosErr.response?.data?.message ?? "Login failed. Please try again.");
+          setError(getApiErrorMessage(err, "Login failed. Please try again."));
         }
       } else {
         setError("An unexpected error occurred.");

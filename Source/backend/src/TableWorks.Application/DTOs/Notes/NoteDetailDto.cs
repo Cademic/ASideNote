@@ -1,4 +1,3 @@
-using ASideNote.Application.DTOs.Tags;
 
 namespace ASideNote.Application.DTOs.Notes;
 
@@ -9,7 +8,6 @@ public sealed class NoteDetailDto
     public string Content { get; set; } = string.Empty;
     public Guid? FolderId { get; set; }
     public Guid? ProjectId { get; set; }
-    public IReadOnlyList<TagDto> Tags { get; set; } = Array.Empty<TagDto>();
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public DateTime? LastSavedAt { get; set; }

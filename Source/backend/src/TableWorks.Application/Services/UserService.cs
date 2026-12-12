@@ -31,6 +31,7 @@ public sealed class UserService : IUserService
     private readonly IEmailVerificationSender _verificationSender;
     private readonly IEmailVerificationStatusService _emailVerificationStatus;
     private readonly IDbExceptionClassifier _dbExceptions;
+    private readonly IUserSessionRevoker _sessionRevoker;
 
     public UserService(
         IRepository<User> userRepo,
@@ -42,7 +43,8 @@ public sealed class UserService : IUserService
         IConfiguration configuration,
         IEmailVerificationSender verificationSender,
         IEmailVerificationStatusService emailVerificationStatus,
-        IDbExceptionClassifier dbExceptions)
+        IDbExceptionClassifier dbExceptions,
+        IUserSessionRevoker sessionRevoker)
     {
         _userRepo = userRepo;
         _prefsRepo = prefsRepo;
@@ -54,6 +56,7 @@ public sealed class UserService : IUserService
         _verificationSender = verificationSender;
         _emailVerificationStatus = emailVerificationStatus;
         _dbExceptions = dbExceptions;
+        _sessionRevoker = sessionRevoker;
     }
 
     public async Task<UserProfileDto> GetProfileAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -183,13 +186,13 @@ public sealed class UserService : IUserService
             var lastChange = user.UsernameChangedAt ?? user.CreatedAt;
             var daysSinceChange = (DateTime.UtcNow - lastChange).TotalDays;
             if (daysSinceChange < UsernameChangeCooldownDays)
-                throw new InvalidOperationException(
+                throw new ConflictException(
                     $"Username can only be changed every {UsernameChangeCooldownDays} days. You can change it again in {Math.Ceiling(UsernameChangeCooldownDays - daysSinceChange)} day(s).");
 
             var usernameExists = await _userRepo.Query()
                 .AnyAsync(u => u.Username == request.Username.Trim() && u.Id != userId, cancellationToken); // citext: case-insensitive
             if (usernameExists)
-                throw new InvalidOperationException("Username is already in use.");
+                throw new ConflictException("Username is already in use.");
 
             user.Username = request.Username.Trim();
             user.UsernameChangedAt = DateTime.UtcNow;
@@ -267,12 +270,13 @@ public sealed class UserService : IUserService
             ?? throw new KeyNotFoundException("User not found.");
 
         if (string.IsNullOrEmpty(user.PasswordHash))
-            throw new InvalidOperationException("This account has no password (e.g. Google-only). Password change is not available.");
+            throw new ConflictException("This account has no password (e.g. Google-only). Password change is not available.");
 
         if (!_passwordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash))
             throw new BadRequestException("Current password is incorrect.", "InvalidPassword");
 
         user.PasswordHash = _passwordHasher.HashPassword(request.NewPassword);
+        user.TokenVersion++; // revokes outstanding access tokens
         _userRepo.Update(user);
 
         var activeTokens = await _refreshTokenRepo.Query()
@@ -286,6 +290,7 @@ public sealed class UserService : IUserService
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _sessionRevoker.RevokeUserSessionsAsync(userId, cancellationToken);
     }
 
     public async Task DeleteAccountAsync(Guid userId, string? password, CancellationToken cancellationToken = default)
@@ -302,6 +307,7 @@ public sealed class UserService : IUserService
         }
 
         user.DeletedAt = DateTime.UtcNow;
+        user.TokenVersion++; // revokes outstanding access tokens
         _userRepo.Update(user);
 
         var activeTokens = await _refreshTokenRepo.Query()
@@ -315,6 +321,7 @@ public sealed class UserService : IUserService
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _sessionRevoker.RevokeUserSessionsAsync(userId, cancellationToken);
     }
 
     public async Task<UserPublicDto?> GetPublicProfileByUsernameAsync(string username, Guid currentUserId, CancellationToken cancellationToken = default)
@@ -349,10 +356,13 @@ public sealed class UserService : IUserService
         };
     }
 
+    public const int MaxUserSearchLimit = 50;
+
     public async Task<IReadOnlyList<UserPublicDto>> SearchUsersAsync(Guid currentUserId, string query, int limit, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(query) || limit <= 0)
             return Array.Empty<UserPublicDto>();
+        limit = Math.Min(limit, MaxUserSearchLimit);
 
         var q = query.Trim().ToLowerInvariant();
         var excludeUserIds = new HashSet<Guid> { currentUserId };
@@ -367,7 +377,8 @@ public sealed class UserService : IUserService
             excludeUserIds.Add(id);
 
         var users = await _userRepo.Query()
-            .Where(u => (u.Username.ToLower().Contains(q) || u.Email.ToLower().Contains(q)) && !excludeUserIds.Contains(u.Id))
+            // Username only: emails are private, so they're never matched (not even exactly) or returned.
+            .Where(u => u.Username.ToLower().Contains(q) && !excludeUserIds.Contains(u.Id))
             .OrderBy(u => u.Username)
             .Take(limit)
             .AsNoTracking()
@@ -418,7 +429,7 @@ public sealed class UserService : IUserService
     public async Task RecordPresenceAsync(Guid userId, UpdatePresenceRequest request, CancellationToken cancellationToken = default)
     {
         if (!request.Leave && !request.Interaction && !request.Heartbeat)
-            throw new ArgumentException("At least one of leave, interaction, or heartbeat must be true.");
+            throw new BadRequestException("At least one of leave, interaction, or heartbeat must be true.");
 
         var user = await _userRepo.GetByIdAsync(userId, cancellationToken)
             ?? throw new KeyNotFoundException("User not found.");
@@ -488,7 +499,7 @@ public sealed class UserService : IUserService
     public async Task SendFriendRequestAsync(Guid requesterId, Guid receiverId, CancellationToken cancellationToken = default)
     {
         if (requesterId == receiverId)
-            throw new InvalidOperationException("You cannot send a friend request to yourself.");
+            throw new ConflictException("You cannot send a friend request to yourself.");
 
         var receiver = await _userRepo.GetByIdAsync(receiverId, cancellationToken)
             ?? throw new KeyNotFoundException("User not found.");
@@ -498,9 +509,9 @@ public sealed class UserService : IUserService
         if (existing is not null)
         {
             if (existing.Status == FriendRequestStatus.Accepted)
-                throw new InvalidOperationException("You are already friends with this user.");
+                throw new ConflictException("You are already friends with this user.");
             if (existing.Status == FriendRequestStatus.Pending)
-                throw new InvalidOperationException("A friend request already exists between you and this user.");
+                throw new ConflictException("A friend request already exists between you and this user.");
             // Rejected: reuse one row. Unique index is on (RequesterId, ReceiverId), so (A,B) and (B,A) can both exist.
             // If we flip direction we must not duplicate (B,A); consolidate to the row with the desired direction.
             var rowHasDesiredDirection = existing.RequesterId == requesterId && existing.ReceiverId == receiverId;
@@ -562,7 +573,7 @@ public sealed class UserService : IUserService
         if (request.ReceiverId != userId)
             throw new ForbiddenException("You can only accept requests sent to you.");
         if (request.Status != FriendRequestStatus.Pending)
-            throw new InvalidOperationException("This request has already been responded to.");
+            throw new ConflictException("This request has already been responded to.");
 
         request.Status = FriendRequestStatus.Accepted;
         request.RespondedAt = DateTime.UtcNow;
@@ -577,7 +588,7 @@ public sealed class UserService : IUserService
         if (request.ReceiverId != userId)
             throw new ForbiddenException("You can only reject requests sent to you.");
         if (request.Status != FriendRequestStatus.Pending)
-            throw new InvalidOperationException("This request has already been responded to.");
+            throw new ConflictException("This request has already been responded to.");
 
         request.Status = FriendRequestStatus.Rejected;
         request.RespondedAt = DateTime.UtcNow;
@@ -592,7 +603,7 @@ public sealed class UserService : IUserService
         if (request.RequesterId != userId)
             throw new ForbiddenException("You can only cancel requests you sent.");
         if (request.Status != FriendRequestStatus.Pending)
-            throw new InvalidOperationException("This request has already been responded to.");
+            throw new ConflictException("This request has already been responded to.");
 
         request.Status = FriendRequestStatus.Rejected;
         request.RespondedAt = DateTime.UtcNow;
@@ -603,13 +614,13 @@ public sealed class UserService : IUserService
     public async Task RemoveFriendAsync(Guid userId, Guid friendId, CancellationToken cancellationToken = default)
     {
         if (userId == friendId)
-            throw new InvalidOperationException("You cannot remove yourself as a friend.");
+            throw new ConflictException("You cannot remove yourself as a friend.");
 
         var request = await _friendRequestRepo.Query()
             .FirstOrDefaultAsync(f => (f.RequesterId == userId && f.ReceiverId == friendId) || (f.RequesterId == friendId && f.ReceiverId == userId), cancellationToken)
             ?? throw new KeyNotFoundException("Friend relationship not found.");
         if (request.Status != FriendRequestStatus.Accepted)
-            throw new InvalidOperationException("You are not friends with this user.");
+            throw new ConflictException("You are not friends with this user.");
 
         request.Status = FriendRequestStatus.Rejected;
         request.RespondedAt = DateTime.UtcNow;

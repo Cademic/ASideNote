@@ -14,6 +14,9 @@ public sealed class TokenService : ITokenService
 {
     private readonly IConfiguration _configuration;
 
+    /// <summary>JWT claim carrying the user's TokenVersion at issue time.</summary>
+    public const string TokenVersionClaim = "tv";
+
     public TokenService(IConfiguration configuration)
     {
         _configuration = configuration;
@@ -38,7 +41,9 @@ public sealed class TokenService : ITokenService
             new Claim(JwtRegisteredClaimNames.Email, user.Email),
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Role, effectiveRole),
-            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            // Checked on every request against Users.TokenVersion (see TokenVersionValidator); bumping it revokes this token.
+            new Claim(TokenVersionClaim, user.TokenVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
         };
 
         var token = new JwtSecurityToken(

@@ -39,7 +39,8 @@ public sealed class RefreshTokenRotationTests
             new RefreshTokenStore(db),
             NullLogger<AuthService>.Instance,
             Mock.Of<IUserService>(),
-            Mock.Of<IEmailVerificationStatusService>());
+            Mock.Of<IEmailVerificationStatusService>(),
+            new EmailVerificationTokenStore(db));
 
         var familyId = Guid.NewGuid();
         return (service, db, user, familyId);

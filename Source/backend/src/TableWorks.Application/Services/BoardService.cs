@@ -152,7 +152,7 @@ public sealed class BoardService : IBoardService
         if (nameExists)
         {
             var typeLabel = request.BoardType == "NoteBoard" ? "note board" : request.BoardType == "ChalkBoard" ? "chalk board" : "board";
-            throw new InvalidOperationException($"You already have a {typeLabel} named \"{request.Name}\".");
+            throw new ConflictException($"You already have a {typeLabel} named \"{request.Name}\".");
         }
 
         var now = DateTime.UtcNow;

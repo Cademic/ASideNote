@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Common;
 using ASideNote.Application.DTOs.IndexCards;
-using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Helpers;
 using ASideNote.Application.Interfaces;
 using ASideNote.Application.Common.Exceptions;
@@ -13,32 +12,32 @@ namespace ASideNote.Application.Services;
 public sealed class IndexCardService : IIndexCardService
 {
     private readonly IRepository<IndexCard> _cardRepo;
-    private readonly IRepository<IndexCardTag> _cardTagRepo;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IImageStorageService _imageStorage;
     private readonly IUserStorageService _userStorage;
     private readonly IBoardAccessService _boardAccess;
     private readonly IBoardHubBroadcaster _boardHub;
-    private readonly ITagService _tagService;
+    private readonly IOwnershipService _ownership;
+    private readonly IRichTextSanitizer _html;
 
     public IndexCardService(
         IRepository<IndexCard> cardRepo,
-        IRepository<IndexCardTag> cardTagRepo,
         IUnitOfWork unitOfWork,
         IImageStorageService imageStorage,
         IUserStorageService userStorage,
         IBoardAccessService boardAccess,
         IBoardHubBroadcaster boardHub,
-        ITagService tagService)
+        IOwnershipService ownership,
+        IRichTextSanitizer html)
     {
+        _html = html;
+        _ownership = ownership;
         _cardRepo = cardRepo;
-        _cardTagRepo = cardTagRepo;
         _unitOfWork = unitOfWork;
         _imageStorage = imageStorage;
         _userStorage = userStorage;
         _boardAccess = boardAccess;
         _boardHub = boardHub;
-        _tagService = tagService;
     }
 
     public async Task<PaginatedResponse<IndexCardSummaryDto>> GetIndexCardsAsync(Guid userId, IndexCardListQuery query, CancellationToken cancellationToken = default)
@@ -49,16 +48,12 @@ public sealed class IndexCardService : IIndexCardService
         {
             q = _cardRepo.Query()
                 .Where(c => c.BoardId == query.BoardId.Value && !c.IsArchived)
-                .Include(c => c.IndexCardTags)
-                    .ThenInclude(ct => ct.Tag)
                 .AsQueryable();
         }
         else
         {
             q = _cardRepo.Query()
                 .Where(c => c.UserId == userId && !c.IsArchived)
-                .Include(c => c.IndexCardTags)
-                    .ThenInclude(ct => ct.Tag)
                 .AsQueryable();
 
             if (query.BoardId.HasValue)
@@ -70,18 +65,6 @@ public sealed class IndexCardService : IIndexCardService
 
         if (query.ProjectId.HasValue)
             q = q.Where(c => c.ProjectId == query.ProjectId.Value);
-
-        if (!string.IsNullOrWhiteSpace(query.TagIds))
-        {
-            var tagIdList = query.TagIds.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => Guid.TryParse(s.Trim(), out var g) ? g : (Guid?)null)
-                .Where(g => g.HasValue)
-                .Select(g => g!.Value)
-                .ToList();
-
-            if (tagIdList.Count > 0)
-                q = q.Where(c => c.IndexCardTags.Any(ct => tagIdList.Contains(ct.TagId)));
-        }
 
         if (!string.IsNullOrWhiteSpace(query.Search))
             q = q.Where(c => c.Title != null && c.Title.Contains(query.Search));
@@ -120,15 +103,17 @@ public sealed class IndexCardService : IIndexCardService
         if (request.BoardId.HasValue && !await _boardAccess.HasWriteAccessAsync(userId, request.BoardId.Value, cancellationToken))
             throw new ForbiddenException("You do not have permission to add index cards to this board.");
 
-        // Only the current user's own tags can be attached (unknown/foreign tag -> 404).
-        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
+        // Only the current user's own folders can be attached (unknown/foreign -> 404), and a project
+        // only by a member who can edit it (non-member -> 404, viewer -> 403).
+        await _ownership.EnsureOwnedFolderAsync(userId, request.FolderId, cancellationToken);
+        await _ownership.EnsureProjectAccessAsync(userId, request.ProjectId, requireEdit: true, cancellationToken);
 
         var now = DateTime.UtcNow;
         var card = new IndexCard
         {
             UserId = userId,
-            Title = request.Title,
-            Content = request.Content,
+            Title = _html.Sanitize(request.Title),
+            Content = _html.Sanitize(request.Content) ?? string.Empty,
             FolderId = request.FolderId,
             ProjectId = request.ProjectId,
             BoardId = request.BoardId,
@@ -146,16 +131,6 @@ public sealed class IndexCardService : IIndexCardService
         await _cardRepo.AddAsync(card, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Add tags
-        if (tagIds.Count > 0)
-        {
-            foreach (var tagId in tagIds)
-            {
-                await _cardTagRepo.AddAsync(new IndexCardTag { IndexCardId = card.Id, TagId = tagId }, cancellationToken);
-            }
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-
         if (card.BoardId.HasValue)
             await _boardHub.NotifyIndexCardAddedAsync(card.BoardId.Value, card.Id, cancellationToken);
 
@@ -165,8 +140,6 @@ public sealed class IndexCardService : IIndexCardService
     public async Task<IndexCardDetailDto> GetIndexCardByIdAsync(Guid userId, Guid cardId, CancellationToken cancellationToken = default)
     {
         var card = await _cardRepo.Query()
-            .Include(c => c.IndexCardTags)
-                .ThenInclude(ct => ct.Tag)
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == cardId, cancellationToken)
             ?? throw new KeyNotFoundException("Index card not found.");
@@ -186,8 +159,7 @@ public sealed class IndexCardService : IIndexCardService
             .FirstOrDefaultAsync(c => c.Id == cardId, cancellationToken)
             ?? throw new KeyNotFoundException("Index card not found.");
 
-        if (!await CanWriteCardAsync(userId, card, cancellationToken))
-            throw new KeyNotFoundException("Index card not found.");
+        await EnsureCanWriteCardAsync(userId, card, cancellationToken);
 
         if (request.Content is not null)
         {
@@ -205,9 +177,9 @@ public sealed class IndexCardService : IIndexCardService
         }
 
         if (request.PatchTitle)
-            card.Title = request.Title;
+            card.Title = _html.Sanitize(request.Title);
         if (request.Content is not null)
-            card.Content = request.Content;
+            card.Content = _html.Sanitize(request.Content)!;
         if (request.PositionX.HasValue)
             card.PositionX = request.PositionX;
         if (request.PositionY.HasValue)
@@ -223,6 +195,7 @@ public sealed class IndexCardService : IIndexCardService
         card.UpdatedAt = DateTime.UtcNow;
         card.LastSavedAt = DateTime.UtcNow;
         _cardRepo.Update(card);
+
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         if (card.BoardId.HasValue)
@@ -238,8 +211,7 @@ public sealed class IndexCardService : IIndexCardService
             .FirstOrDefaultAsync(c => c.Id == cardId, cancellationToken)
             ?? throw new KeyNotFoundException("Index card not found.");
 
-        if (!await CanWriteCardAsync(userId, card, cancellationToken))
-            throw new KeyNotFoundException("Index card not found.");
+        await EnsureCanWriteCardAsync(userId, card, cancellationToken);
 
         var urls = HtmlImageUrls.GetImageUrls(card.Title ?? "").Concat(HtmlImageUrls.GetImageUrls(card.Content ?? "")).ToList();
         foreach (var url in urls)
@@ -257,6 +229,16 @@ public sealed class IndexCardService : IIndexCardService
             await _boardHub.NotifyIndexCardDeletedAsync(boardId.Value, cardId, cancellationToken);
     }
 
+    /// <summary>404 when the caller can't see the card at all; 403 when they can see it (board viewer) but not edit it.</summary>
+    private async Task EnsureCanWriteCardAsync(Guid userId, IndexCard card, CancellationToken cancellationToken)
+    {
+        if (await CanWriteCardAsync(userId, card, cancellationToken))
+            return;
+        if (card.BoardId is not null && await _boardAccess.HasReadAccessAsync(userId, card.BoardId.Value, cancellationToken))
+            throw new ForbiddenException("You do not have permission to edit this index card.");
+        throw new KeyNotFoundException("Index card not found.");
+    }
+
     private async Task<bool> CanWriteCardAsync(Guid userId, IndexCard card, CancellationToken cancellationToken)
     {
         if (card.BoardId is null)
@@ -271,12 +253,6 @@ public sealed class IndexCardService : IIndexCardService
         Content = card.Content,
         FolderId = card.FolderId,
         ProjectId = card.ProjectId,
-        Tags = card.IndexCardTags.Select(ct => new TagDto
-        {
-            Id = ct.Tag!.Id,
-            Name = ct.Tag.Name,
-            Color = ct.Tag.Color
-        }).ToList(),
         CreatedAt = card.CreatedAt,
         UpdatedAt = card.UpdatedAt,
         PositionX = card.PositionX,
@@ -294,12 +270,6 @@ public sealed class IndexCardService : IIndexCardService
         Content = card.Content,
         FolderId = card.FolderId,
         ProjectId = card.ProjectId,
-        Tags = card.IndexCardTags.Select(ct => new TagDto
-        {
-            Id = ct.Tag!.Id,
-            Name = ct.Tag.Name,
-            Color = ct.Tag.Color
-        }).ToList(),
         CreatedAt = card.CreatedAt,
         UpdatedAt = card.UpdatedAt,
         LastSavedAt = card.LastSavedAt,

@@ -169,7 +169,6 @@ async function fetchBoardNoteEntries(
       title,
       subtitle: `in ${board.name}`,
       body: body ? truncate(body, NOTE_BODY_MAX_LEN) : undefined,
-      keywords: item.tags.map((t) => t.name).join(" ") || undefined,
       // Deep-link: open the board and focus/highlight this item.
       to: `/boards/${board.id}?focus=${encodeURIComponent(item.id)}`,
     };

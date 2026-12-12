@@ -61,22 +61,15 @@ public sealed class ExceptionHandlingMiddleware
                 message = exception.Message
             });
         }
-        catch (InvalidOperationException exception)
-        {
-            _logger.LogWarning(exception, "Invalid operation: {Message}", exception.Message);
-            await WriteJsonAsync(context, HttpStatusCode.Conflict, new
-            {
-                error = "Conflict",
-                message = exception.Message
-            });
-        }
         catch (KeyNotFoundException exception)
         {
             _logger.LogWarning(exception, "Not found: {Message}", exception.Message);
+            // Messages are our own ("Note not found."), but a framework KeyNotFoundException
+            // (e.g. a dictionary lookup) carries internal text, so only domain ones pass through.
             await WriteJsonAsync(context, HttpStatusCode.NotFound, new
             {
                 error = "NotFound",
-                message = exception.Message
+                message = IsDomainNotFound(exception) ? exception.Message : "The requested resource was not found."
             });
         }
         catch (UnauthorizedAccessException exception)
@@ -126,6 +119,25 @@ public sealed class ExceptionHandlingMiddleware
                 message = "An unexpected error occurred."
             });
         }
+    }
+
+    /// <summary>
+    /// True when a KeyNotFoundException was thrown by our services (stack origin in an ASideNote type), so its
+    /// short message is safe to show. Framework ones ("The given key 'x' was not present...") get a generic message.
+    /// </summary>
+    private static bool IsDomainNotFound(KeyNotFoundException ex)
+    {
+        // Dictionary/collection lookups throw through [StackTraceHidden] helpers, so their TargetSite can be the
+        // calling ASideNote method; their message always starts like this and may include the key.
+        if (ex.Message.StartsWith("The given key", StringComparison.Ordinal))
+            return false;
+        var origin = ex.TargetSite?.DeclaringType;
+        for (var t = origin; t != null; t = t.DeclaringType)
+        {
+            if (t.Namespace?.StartsWith("ASideNote.", StringComparison.Ordinal) == true)
+                return true;
+        }
+        return false;
     }
 
     private static async Task WriteJsonAsync(HttpContext context, HttpStatusCode statusCode, object payload)

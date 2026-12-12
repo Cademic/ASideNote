@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useState, type FormEvent } from "react";
 import { Helmet } from "react-helmet-async";
 import { Link, Navigate, useNavigate } from "react-router-dom";
@@ -59,12 +60,14 @@ export function RegisterPage() {
     setIsSubmitting(true);
 
     try {
-      await register(username, email, password);
-      navigate("/dashboard", { replace: true });
+      const message = await register(username, email, password);
+      navigate("/login", {
+        replace: true,
+        state: { notice: message ?? `Check ${email.trim()} for a link to verify your account, then sign in.` },
+      });
     } catch (err: unknown) {
       if (err && typeof err === "object" && "response" in err) {
-        const axiosErr = err as { response?: { data?: { message?: string } } };
-        setError(axiosErr.response?.data?.message ?? "Registration failed. Please try again.");
+        setError(getApiErrorMessage(err, "Registration failed. Please try again."));
       } else {
         setError("An unexpected error occurred.");
       }

@@ -1,4 +1,3 @@
-using ASideNote.Application.DTOs.Tags;
 
 namespace ASideNote.Application.DTOs.IndexCards;
 
@@ -9,7 +8,6 @@ public sealed class IndexCardSummaryDto
     public string Content { get; set; } = string.Empty;
     public Guid? FolderId { get; set; }
     public Guid? ProjectId { get; set; }
-    public IReadOnlyList<TagDto> Tags { get; set; } = Array.Empty<TagDto>();
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public double? PositionX { get; set; }

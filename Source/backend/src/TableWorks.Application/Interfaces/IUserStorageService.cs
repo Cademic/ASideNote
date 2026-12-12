@@ -7,7 +7,8 @@ public interface IUserStorageService
     Task<bool> CanUploadAsync(Guid userId, long additionalBytes, CancellationToken cancellationToken = default);
 
     /// <summary>Records an upload; inserts UserStorageItem and updates User.StorageUsedBytes.</summary>
-    Task RecordUploadAsync(Guid userId, string storageKey, long sizeBytes, CancellationToken cancellationToken = default);
+    /// <summary>Atomically reserves quota and records the item. False means over quota (nothing recorded).</summary>
+    Task<bool> RecordUploadAsync(Guid userId, string storageKey, long sizeBytes, CancellationToken cancellationToken = default);
 
     /// <summary>Records a deletion; removes UserStorageItem and subtracts from User.StorageUsedBytes.</summary>
     Task RecordDeletionByKeyAsync(string storageKey, CancellationToken cancellationToken = default);

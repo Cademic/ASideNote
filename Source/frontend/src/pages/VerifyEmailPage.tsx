@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -22,8 +23,7 @@ export function VerifyEmailPage() {
       .catch((err: unknown) => {
         setStatus("error");
         if (err && typeof err === "object" && "response" in err) {
-          const axiosErr = err as { response?: { data?: { message?: string } } };
-          setErrorMessage(axiosErr.response?.data?.message ?? "Verification failed.");
+          setErrorMessage(getApiErrorMessage(err, "Verification failed."));
         } else {
           setErrorMessage("An unexpected error occurred.");
         }

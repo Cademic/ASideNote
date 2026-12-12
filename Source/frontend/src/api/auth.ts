@@ -6,8 +6,9 @@ export async function postLogin(data: LoginRequest): Promise<AuthResponse> {
   return response.data;
 }
 
-export async function postRegister(data: RegisterRequest): Promise<AuthResponse> {
-  const response = await apiClient.post<AuthResponse>("/auth/register", data);
+/** 202 `{message}` with no tokens, whether or not the email already has an account. */
+export async function postRegister(data: RegisterRequest): Promise<{ message?: string }> {
+  const response = await apiClient.post<{ message?: string }>("/auth/register", data);
   return response.data;
 }
 

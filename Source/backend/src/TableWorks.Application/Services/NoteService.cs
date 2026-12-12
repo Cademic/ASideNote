@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Common;
 using ASideNote.Application.DTOs.Notes;
-using ASideNote.Application.DTOs.Tags;
 using ASideNote.Application.Helpers;
 using ASideNote.Application.Interfaces;
 using ASideNote.Application.Common.Exceptions;
@@ -13,32 +12,32 @@ namespace ASideNote.Application.Services;
 public sealed class NoteService : INoteService
 {
     private readonly IRepository<Note> _noteRepo;
-    private readonly IRepository<NoteTag> _noteTagRepo;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IImageStorageService _imageStorage;
     private readonly IUserStorageService _userStorage;
     private readonly IBoardAccessService _boardAccess;
     private readonly IBoardHubBroadcaster _boardHub;
-    private readonly ITagService _tagService;
+    private readonly IOwnershipService _ownership;
+    private readonly IRichTextSanitizer _html;
 
     public NoteService(
         IRepository<Note> noteRepo,
-        IRepository<NoteTag> noteTagRepo,
         IUnitOfWork unitOfWork,
         IImageStorageService imageStorage,
         IUserStorageService userStorage,
         IBoardAccessService boardAccess,
         IBoardHubBroadcaster boardHub,
-        ITagService tagService)
+        IOwnershipService ownership,
+        IRichTextSanitizer html)
     {
+        _html = html;
+        _ownership = ownership;
         _noteRepo = noteRepo;
-        _noteTagRepo = noteTagRepo;
         _unitOfWork = unitOfWork;
         _imageStorage = imageStorage;
         _userStorage = userStorage;
         _boardAccess = boardAccess;
         _boardHub = boardHub;
-        _tagService = tagService;
     }
 
     public async Task<PaginatedResponse<NoteSummaryDto>> GetNotesAsync(Guid userId, NoteListQuery query, CancellationToken cancellationToken = default)
@@ -49,16 +48,12 @@ public sealed class NoteService : INoteService
         {
             q = _noteRepo.Query()
                 .Where(n => n.BoardId == query.BoardId.Value && !n.IsArchived)
-                .Include(n => n.NoteTags)
-                    .ThenInclude(nt => nt.Tag)
                 .AsQueryable();
         }
         else
         {
             q = _noteRepo.Query()
                 .Where(n => n.UserId == userId && !n.IsArchived)
-                .Include(n => n.NoteTags)
-                    .ThenInclude(nt => nt.Tag)
                 .AsQueryable();
 
             if (query.BoardId.HasValue)
@@ -70,18 +65,6 @@ public sealed class NoteService : INoteService
 
         if (query.ProjectId.HasValue)
             q = q.Where(n => n.ProjectId == query.ProjectId.Value);
-
-        if (!string.IsNullOrWhiteSpace(query.TagIds))
-        {
-            var tagIdList = query.TagIds.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => Guid.TryParse(s.Trim(), out var g) ? g : (Guid?)null)
-                .Where(g => g.HasValue)
-                .Select(g => g!.Value)
-                .ToList();
-
-            if (tagIdList.Count > 0)
-                q = q.Where(n => n.NoteTags.Any(nt => tagIdList.Contains(nt.TagId)));
-        }
 
         if (!string.IsNullOrWhiteSpace(query.Search))
             q = q.Where(n => n.Title != null && n.Title.Contains(query.Search));
@@ -120,8 +103,10 @@ public sealed class NoteService : INoteService
         if (request.BoardId.HasValue && !await _boardAccess.HasWriteAccessAsync(userId, request.BoardId.Value, cancellationToken))
             throw new ForbiddenException("You do not have permission to add notes to this board.");
 
-        // Only the current user's own tags can be attached (unknown/foreign tag -> 404).
-        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
+        // Only the current user's own folders can be attached (unknown/foreign -> 404), and a project
+        // only by a member who can edit it (non-member -> 404, viewer -> 403).
+        await _ownership.EnsureOwnedFolderAsync(userId, request.FolderId, cancellationToken);
+        await _ownership.EnsureProjectAccessAsync(userId, request.ProjectId, requireEdit: true, cancellationToken);
 
         const double defaultStickyNoteSize = 270.0;
         var width = request.Width ?? request.Height ?? defaultStickyNoteSize;
@@ -131,8 +116,8 @@ public sealed class NoteService : INoteService
         var note = new Note
         {
             UserId = userId,
-            Title = request.Title,
-            Content = request.Content,
+            Title = _html.Sanitize(request.Title),
+            Content = _html.Sanitize(request.Content) ?? string.Empty,
             FolderId = request.FolderId,
             ProjectId = request.ProjectId,
             BoardId = request.BoardId,
@@ -150,16 +135,6 @@ public sealed class NoteService : INoteService
         await _noteRepo.AddAsync(note, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Add tags
-        if (tagIds.Count > 0)
-        {
-            foreach (var tagId in tagIds)
-            {
-                await _noteTagRepo.AddAsync(new NoteTag { NoteId = note.Id, TagId = tagId }, cancellationToken);
-            }
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-
         if (note.BoardId.HasValue)
             await _boardHub.NotifyNoteAddedAsync(note.BoardId.Value, note.Id, cancellationToken);
 
@@ -169,8 +144,6 @@ public sealed class NoteService : INoteService
     public async Task<NoteDetailDto> GetNoteByIdAsync(Guid userId, Guid noteId, CancellationToken cancellationToken = default)
     {
         var note = await _noteRepo.Query()
-            .Include(n => n.NoteTags)
-                .ThenInclude(nt => nt.Tag)
             .AsNoTracking()
             .FirstOrDefaultAsync(n => n.Id == noteId, cancellationToken)
             ?? throw new KeyNotFoundException("Note not found.");
@@ -187,19 +160,17 @@ public sealed class NoteService : INoteService
     public async Task UpdateNoteAsync(Guid userId, Guid noteId, UpdateNoteRequest request, CancellationToken cancellationToken = default)
     {
         var note = await _noteRepo.Query()
-            .Include(n => n.NoteTags)
-                .ThenInclude(nt => nt.Tag)
             .FirstOrDefaultAsync(n => n.Id == noteId, cancellationToken)
             ?? throw new KeyNotFoundException("Note not found.");
 
-        if (!await CanWriteNoteAsync(userId, note, cancellationToken))
-            throw new KeyNotFoundException("Note not found.");
+        await EnsureCanWriteNoteAsync(userId, note, cancellationToken);
 
-        var tagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
+        // Folders are personal: only check (and allow changing) when the value actually changes.
+        if (request.FolderId != note.FolderId)
+            await _ownership.EnsureOwnedFolderAsync(userId, request.FolderId, cancellationToken);
 
-
-        note.Title = request.Title;
-        note.Content = request.Content;
+        note.Title = _html.Sanitize(request.Title);
+        note.Content = _html.Sanitize(request.Content) ?? string.Empty;
         note.FolderId = request.FolderId;
         note.PositionX = request.PositionX;
         note.PositionY = request.PositionY;
@@ -210,14 +181,6 @@ public sealed class NoteService : INoteService
         note.UpdatedAt = DateTime.UtcNow;
         note.LastSavedAt = DateTime.UtcNow;
         _noteRepo.Update(note);
-
-        // Replace the current user's tags on this note; tags other collaborators attached are left alone.
-        var existingOwnTags = note.NoteTags.Where(nt => nt.Tag?.UserId == userId).ToList();
-        foreach (var et in existingOwnTags.Where(et => !tagIds.Contains(et.TagId)))
-            _noteTagRepo.Delete(et);
-
-        foreach (var tagId in tagIds.Where(id => !note.NoteTags.Any(nt => nt.TagId == id)))
-            await _noteTagRepo.AddAsync(new NoteTag { NoteId = noteId, TagId = tagId }, cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -234,8 +197,7 @@ public sealed class NoteService : INoteService
             .FirstOrDefaultAsync(n => n.Id == noteId, cancellationToken)
             ?? throw new KeyNotFoundException("Note not found.");
 
-        if (!await CanWriteNoteAsync(userId, note, cancellationToken))
-            throw new KeyNotFoundException("Note not found.");
+        await EnsureCanWriteNoteAsync(userId, note, cancellationToken);
 
         if (request.Content is not null)
         {
@@ -253,9 +215,9 @@ public sealed class NoteService : INoteService
         }
 
         if (request.PatchTitle)
-            note.Title = request.Title;
+            note.Title = _html.Sanitize(request.Title);
         if (request.Content is not null)
-            note.Content = request.Content;
+            note.Content = _html.Sanitize(request.Content)!;
         if (request.PositionX.HasValue)
             note.PositionX = request.PositionX;
         if (request.PositionY.HasValue)
@@ -286,8 +248,7 @@ public sealed class NoteService : INoteService
             .FirstOrDefaultAsync(n => n.Id == noteId, cancellationToken)
             ?? throw new KeyNotFoundException("Note not found.");
 
-        if (!await CanWriteNoteAsync(userId, note, cancellationToken))
-            throw new KeyNotFoundException("Note not found.");
+        await EnsureCanWriteNoteAsync(userId, note, cancellationToken);
 
         var urls = HtmlImageUrls.GetImageUrls(note.Title ?? "").Concat(HtmlImageUrls.GetImageUrls(note.Content ?? "")).ToList();
         foreach (var url in urls)
@@ -308,9 +269,11 @@ public sealed class NoteService : INoteService
     public async Task BulkActionAsync(Guid userId, BulkNoteRequest request, CancellationToken cancellationToken = default)
     {
         var candidates = await _noteRepo.Query()
-            .Include(n => n.NoteTags)
             .Where(n => request.NoteIds.Contains(n.Id))
             .ToListAsync(cancellationToken);
+
+        if (request.Action == "move")
+            await _ownership.EnsureOwnedFolderAsync(userId, request.FolderId, cancellationToken);
 
         var notes = new List<Note>();
         foreach (var note in candidates)
@@ -335,25 +298,19 @@ public sealed class NoteService : INoteService
                 }
                 break;
 
-            case "tag":
-                if (request.TagIds is not null)
-                {
-                    var ownedTagIds = await _tagService.EnsureOwnedTagIdsAsync(userId, request.TagIds, cancellationToken);
-                    foreach (var note in notes)
-                    {
-                        foreach (var tagId in ownedTagIds)
-                        {
-                            if (!note.NoteTags.Any(nt => nt.TagId == tagId))
-                            {
-                                await _noteTagRepo.AddAsync(new NoteTag { NoteId = note.Id, TagId = tagId }, cancellationToken);
-                            }
-                        }
-                    }
-                }
-                break;
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>404 when the caller can't see the note at all; 403 when they can see it (board viewer) but not edit it.</summary>
+    private async Task EnsureCanWriteNoteAsync(Guid userId, Note note, CancellationToken cancellationToken)
+    {
+        if (await CanWriteNoteAsync(userId, note, cancellationToken))
+            return;
+        if (note.BoardId is not null && await _boardAccess.HasReadAccessAsync(userId, note.BoardId.Value, cancellationToken))
+            throw new ForbiddenException("You do not have permission to edit this note.");
+        throw new KeyNotFoundException("Note not found.");
     }
 
     private async Task<bool> CanWriteNoteAsync(Guid userId, Note note, CancellationToken cancellationToken)
@@ -370,12 +327,6 @@ public sealed class NoteService : INoteService
         Content = note.Content,
         FolderId = note.FolderId,
         ProjectId = note.ProjectId,
-        Tags = note.NoteTags.Select(nt => new TagDto
-        {
-            Id = nt.Tag!.Id,
-            Name = nt.Tag.Name,
-            Color = nt.Tag.Color
-        }).ToList(),
         CreatedAt = note.CreatedAt,
         UpdatedAt = note.UpdatedAt,
         PositionX = note.PositionX,
@@ -393,12 +344,6 @@ public sealed class NoteService : INoteService
         Content = note.Content,
         FolderId = note.FolderId,
         ProjectId = note.ProjectId,
-        Tags = note.NoteTags.Select(nt => new TagDto
-        {
-            Id = nt.Tag!.Id,
-            Name = nt.Tag.Name,
-            Color = nt.Tag.Color
-        }).ToList(),
         CreatedAt = note.CreatedAt,
         UpdatedAt = note.UpdatedAt,
         LastSavedAt = note.LastSavedAt,

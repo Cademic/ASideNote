@@ -1,3 +1,4 @@
+using ASideNote.Application.Common.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using ASideNote.Application.DTOs.Drawings;
 using ASideNote.Application.Interfaces;
@@ -64,7 +65,11 @@ public sealed class DrawingService : IDrawingService
     public async Task<DrawingDto> SaveAsync(Guid userId, Guid boardId, SaveDrawingRequest request, CancellationToken cancellationToken = default)
     {
         if (!await _boardAccess.HasWriteAccessAsync(userId, boardId, cancellationToken))
+        {
+            if (await _boardAccess.HasReadAccessAsync(userId, boardId, cancellationToken))
+                throw new ForbiddenException("You do not have permission to edit this board.");
             throw new KeyNotFoundException("Board not found.");
+        }
 
         var board = await _boardRepo.Query()
             .FirstOrDefaultAsync(b => b.Id == boardId, cancellationToken)

@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../api/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useSearchParams, useOutletContext } from "react-router-dom";
 import {
@@ -44,13 +45,6 @@ import {
 } from "../api/projects";
 import axios from "axios";
 
-function getApiErrorMessage(err: unknown, fallback: string): string {
-  if (axios.isAxiosError(err) && err.response?.data) {
-    const data = err.response.data as { message?: string };
-    if (typeof data.message === "string" && data.message.trim()) return data.message;
-  }
-  return fallback;
-}
 import { createBoard, deleteBoard, updateBoard } from "../api/boards";
 import { createNotebook, deleteNotebook, getNotebooks, updateNotebook } from "../api/notebooks";
 import { BoardCard } from "../components/dashboard/BoardCard";
@@ -359,7 +353,7 @@ export function ProjectDetailPage() {
       navigate(path);
     } catch (err) {
       if (axios.isAxiosError(err) && err.response?.status === 409) {
-        setCreateBoardError(err.response.data?.message ?? "A board with that name already exists.");
+        setCreateBoardError(getApiErrorMessage(err, "A board with that name already exists."));
       } else {
         setCreateBoardError("Failed to create board. Please try again.");
         console.error("Failed to create board:", err);
@@ -434,7 +428,7 @@ export function ProjectDetailPage() {
       openNotebook(created.id);
     } catch (err) {
       if (axios.isAxiosError(err) && err.response?.status === 409) {
-        setCreateNotebookError(err.response.data?.message ?? "Maximum 5 notebooks allowed. Delete one to create another.");
+        setCreateNotebookError(getApiErrorMessage(err, "Maximum 5 notebooks allowed. Delete one to create another."));
       } else {
         setCreateNotebookError("Failed to create notebook. Please try again.");
         console.error("Failed to create notebook:", err);

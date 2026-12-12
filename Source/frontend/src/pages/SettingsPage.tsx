@@ -1,3 +1,4 @@
+import { getApiErrorKind, getApiErrorMessage } from "../api/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useModalDialog } from "../hooks/useModalDialog";
 import { useNavigate } from "react-router-dom";
@@ -246,18 +247,19 @@ export function SettingsPage() {
         state: { notice: `We sent a verification link to ${nextEmail}. Verify it, then sign in again.` },
       });
     } catch (err: unknown) {
-      const serverMessage =
-        axios.isAxiosError(err) && typeof err.response?.data === "object" && err.response?.data !== null && "message" in err.response.data && typeof (err.response.data as { message?: string }).message === "string"
-          ? (err.response.data as { message: string }).message
-          : null;
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      const kind = getApiErrorKind(err);
       setEmailChangeError(
-        serverMessage ??
-          (status === 409
+        getApiErrorMessage(
+          err,
+          status === 409
             ? "That email is already in use."
-            : status === 400
+            : kind === "InvalidPassword"
               ? "Your current password is incorrect."
-              : "Failed to change email."),
+              : kind === "EmailUnchanged"
+                ? "That's already your email."
+                : "Failed to change email.",
+        ),
       );
       setEmailChanging(false);
     }

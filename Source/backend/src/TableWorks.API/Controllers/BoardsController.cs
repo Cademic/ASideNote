@@ -104,7 +104,12 @@ public sealed class BoardsController : ControllerBase
 
         await using var stream = file.OpenReadStream();
         var result = await _imageStorage.UploadForBoardAsync(id, stream, contentType, cancellationToken);
-        await _userStorage.RecordUploadAsync(userId, result.StorageKey, result.SizeBytes, cancellationToken);
+        if (!await _userStorage.RecordUploadAsync(userId, result.StorageKey, result.SizeBytes, cancellationToken))
+        {
+            // Lost a race for the last of the quota: remove the object we just stored.
+            await _imageStorage.DeleteByUrlIfOwnedAsync(result.Url, cancellationToken);
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "StorageQuotaExceeded", message = "Storage quota exceeded. Delete some images to free space." });
+        }
 
         return StatusCode(StatusCodes.Status201Created, new BoardImageUploadResponse { Url = result.Url });
     }

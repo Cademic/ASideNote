@@ -78,14 +78,7 @@ public sealed class UsersController : ControllerBase
     {
         if (!request.Leave && !request.Interaction && !request.Heartbeat)
             return BadRequest(new { error = "At least one of leave, interaction, or heartbeat must be true." });
-        try
-        {
-            await _userService.RecordPresenceAsync(_currentUserService.UserId, request, cancellationToken);
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
+        await _userService.RecordPresenceAsync(_currentUserService.UserId, request, cancellationToken);
         return Ok();
     }
 

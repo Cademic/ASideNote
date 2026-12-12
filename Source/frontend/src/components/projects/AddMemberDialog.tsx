@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../../api/client";
 import { useEffect, useState } from "react";
 import { useModalDialog } from "../../hooks/useModalDialog";
 import { X, UserPlus, Users } from "lucide-react";
@@ -58,8 +59,7 @@ export function AddMemberDialog({
         err instanceof Error
           ? err.message
           : "Failed to add member. Check the email and try again.";
-      const axiosErr = err as { response?: { data?: { message?: string } } };
-      setError(axiosErr.response?.data?.message ?? message);
+      setError(getApiErrorMessage(err, message));
     } finally {
       setIsSubmitting(false);
     }
@@ -77,8 +77,7 @@ export function AddMemberDialog({
         err instanceof Error
           ? err.message
           : "Failed to add member.";
-      const axiosErr = err as { response?: { data?: { message?: string } } };
-      setError(axiosErr.response?.data?.message ?? message);
+      setError(getApiErrorMessage(err, message));
     } finally {
       setAddingUserId(null);
     }

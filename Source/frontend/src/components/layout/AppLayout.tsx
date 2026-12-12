@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "../../api/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { ChevronRight } from "lucide-react";
@@ -167,8 +168,7 @@ function AppLayoutInner() {
       } catch (err) {
         if (axios.isAxiosError(err) && err.response?.status === 409) {
           setCreateBoardError(
-            err.response.data?.message ??
-              "A board with that name already exists.",
+            getApiErrorMessage(err, "A board with that name already exists."),
           );
         } else {
           setCreateBoardError("Failed to create board. Please try again.");
@@ -203,8 +203,7 @@ function AppLayoutInner() {
       } catch (err) {
         if (axios.isAxiosError(err) && err.response?.status === 409) {
           setCreateBoardError(
-            err.response.data?.message ??
-              "A project with that name already exists.",
+            getApiErrorMessage(err, "A project with that name already exists."),
           );
         } else {
           setCreateBoardError("Failed to create project. Please try again.");
@@ -226,8 +225,7 @@ function AppLayoutInner() {
       } catch (err) {
         if (axios.isAxiosError(err) && err.response?.status === 409) {
           setCreateNotebookError(
-            err.response.data?.message ??
-              "Maximum 5 notebooks allowed. Delete one to create another.",
+            getApiErrorMessage(err, "Maximum 5 notebooks allowed. Delete one to create another."),
           );
         } else {
           setCreateNotebookError(

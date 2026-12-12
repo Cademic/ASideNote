@@ -7,7 +7,6 @@ public sealed class CreateNoteRequest
     public Guid? FolderId { get; set; }
     public Guid? ProjectId { get; set; }
     public Guid? BoardId { get; set; }
-    public List<Guid> TagIds { get; set; } = new();
     public double? PositionX { get; set; }
     public double? PositionY { get; set; }
     public double? Width { get; set; }

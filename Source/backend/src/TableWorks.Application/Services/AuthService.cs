@@ -41,6 +41,7 @@ public sealed class AuthService : IAuthService
     private readonly ILogger<AuthService> _logger;
     private readonly IUserService _userService;
     private readonly IEmailVerificationStatusService _emailVerificationStatus;
+    private readonly IEmailVerificationTokenStore _verificationTokenStore;
 
     private static readonly string? GoogleClientId =
         Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
@@ -58,7 +59,8 @@ public sealed class AuthService : IAuthService
         IRefreshTokenStore refreshTokenStore,
         ILogger<AuthService> logger,
         IUserService userService,
-        IEmailVerificationStatusService emailVerificationStatus)
+        IEmailVerificationStatusService emailVerificationStatus,
+        IEmailVerificationTokenStore verificationTokenStore)
     {
         _userRepo = userRepo;
         _refreshTokenRepo = refreshTokenRepo;
@@ -73,27 +75,39 @@ public sealed class AuthService : IAuthService
         _logger = logger;
         _userService = userService;
         _emailVerificationStatus = emailVerificationStatus;
+        _verificationTokenStore = verificationTokenStore;
     }
 
     // -----------------------------------------------------------------------
     // Register (email/password) — creates unverified account, sends email
     // -----------------------------------------------------------------------
-    public async Task<AuthResponse> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
+    /// <summary>Same body for a new account and for an email that's already registered (no enumeration).</summary>
+    public const string RegisterAcceptedMessage =
+        "Check your email to verify your account, then sign in.";
+
+    public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
     {
+        // Usernames are public (profiles, search), so a taken username can still be a 409.
         // Email/Username are citext (case-insensitive) with unique indexes over all rows, so
         // soft-deleted accounts are included here to keep their email/username reserved.
-        var existingEmail = await _userRepo.Query()
-            .IgnoreQueryFilters()
-            .AnyAsync(u => u.Email == request.Email, cancellationToken);
-        if (existingEmail)
-            throw new InvalidOperationException("A user with this email already exists.");
-
         var normalizedUsername = request.Username.Trim();
         var existingUsername = await _userRepo.Query()
             .IgnoreQueryFilters()
             .AnyAsync(u => u.Username == normalizedUsername, cancellationToken);
         if (existingUsername)
-            throw new InvalidOperationException("A user with this username already exists.");
+            throw new ConflictException("A user with this username already exists.");
+
+        // Emails are private: an already-registered email gets the same 202 and message as a new
+        // account, after the same password-hashing work, and nothing is created or sent.
+        var existingEmail = await _userRepo.Query()
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Email == request.Email, cancellationToken);
+        if (existingEmail)
+        {
+            _ = _passwordHasher.HashPassword(request.Password);
+            await EqualizeTimingAsync(cancellationToken);
+            return new RegisterResponse { Message = RegisterAcceptedMessage };
+        }
 
         var user = new User
         {
@@ -116,32 +130,29 @@ public sealed class AuthService : IAuthService
         catch (DbUpdateException ex) when (_dbExceptions.IsUniqueViolation(ex))
         {
             // Lost a race with a concurrent registration (unique index on citext Email/Username).
-            throw new ConflictException(
-                _dbExceptions.IsUniqueViolation(ex, "Username")
-                    ? "A user with this username already exists."
-                    : "A user with this email already exists.",
-                ex);
+            if (_dbExceptions.IsUniqueViolation(ex, "Username"))
+                throw new ConflictException("A user with this username already exists.", ex);
+            return new RegisterResponse { Message = RegisterAcceptedMessage };
         }
 
-        // Send verification email
+        // Send verification email. No session is issued here: the user signs in after registering,
+        // so the response can't tell a new account apart from an existing email.
         await _verificationSender.SendVerificationAsync(user, cancellationToken);
 
-        var accessToken = _tokenService.GenerateAccessToken(user);
-        var rawRefreshToken = await StartRefreshTokenFamilyAsync(user.Id, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return new AuthResponse
-        {
-            UserId = user.Id,
-            Username = user.Username,
-            Email = user.Email,
-            IsEmailVerified = user.IsEmailVerified,
-            ProfilePictureKey = user.ProfilePictureKey,
-            Token = accessToken,
-            RefreshToken = rawRefreshToken,
-            ExpiresIn = _tokenService.AccessTokenExpirationMinutes * 60
-        };
+        return new RegisterResponse { Message = RegisterAcceptedMessage };
     }
+
+    // Lazily computed hash of a random value, verified against when the account doesn't exist or has
+    // no password, so a login for an unknown email costs the same as a wrong password.
+    private string? _dummyPasswordHash;
+    private string DummyPasswordHash => _dummyPasswordHash ??= _passwordHasher.HashPassword(Guid.NewGuid().ToString("N"));
+
+    /// <summary>
+    /// Pads the paths that skip sending an email (existing email on register, unknown or throttled email
+    /// on resend) by roughly the time a send takes, so response timing doesn't reveal which path ran.
+    /// </summary>
+    private static Task EqualizeTimingAsync(CancellationToken cancellationToken) =>
+        Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(150, 350)), cancellationToken);
 
     // -----------------------------------------------------------------------
     // Login (email/password)
@@ -151,11 +162,14 @@ public sealed class AuthService : IAuthService
         var user = await _userRepo.Query()
             .FirstOrDefaultAsync(u => u.Email == request.Email, cancellationToken);
 
-        if (user is null || string.IsNullOrEmpty(user.PasswordHash) ||
-            !_passwordHasher.VerifyPassword(request.Password, user.PasswordHash))
+        // Always run one password verification so unknown emails take as long as wrong passwords.
+        var hasPassword = user is not null && !string.IsNullOrEmpty(user.PasswordHash);
+        var passwordOk = _passwordHasher.VerifyPassword(request.Password, hasPassword ? user!.PasswordHash! : DummyPasswordHash);
+        if (!hasPassword || !passwordOk)
             throw new UnauthorizedAccessException("Invalid email or password.");
 
-        if (!user.IsActive)
+        // hasPassword is only true when user is non-null.
+        if (!user!.IsActive)
             throw new UnauthorizedAccessException("Account is deactivated.");
 
         user.LastLoginAt = DateTime.UtcNow;
@@ -300,23 +314,35 @@ public sealed class AuthService : IAuthService
             .FirstOrDefaultAsync(vt => vt.TokenHash == tokenHash, cancellationToken);
 
         if (verificationToken is null)
-            throw new InvalidOperationException("Invalid verification token.");
+            throw new BadRequestException("Invalid verification token.", "InvalidVerificationToken");
 
         if (verificationToken.ConsumedAt is not null)
-            throw new InvalidOperationException("This verification link has already been used.");
+            throw new BadRequestException("This verification link has already been used.", "VerificationTokenUsed");
 
         if (verificationToken.ExpiresAt < DateTime.UtcNow)
-            throw new InvalidOperationException("This verification link has expired. Please request a new one.");
+            throw new BadRequestException("This verification link has expired. Please request a new one.", "VerificationTokenExpired");
 
-        // Mark token as consumed
-        verificationToken.ConsumedAt = DateTime.UtcNow;
-        _verificationTokenRepo.Update(verificationToken);
+        var now = DateTime.UtcNow;
+
+        // The token is bound to the address it was sent to. If the user's email changed since (or the user is
+        // gone), burn the token and answer exactly like an unknown token.
+        if (verificationToken.User is null
+            || !string.Equals(verificationToken.Email, verificationToken.User.Email, StringComparison.OrdinalIgnoreCase))
+        {
+            await _verificationTokenStore.TryConsumeAsync(verificationToken.Id, now, cancellationToken);
+            _logger.LogWarning("Verification token {TokenId} rejected: issued for a different email than the user's current one", verificationToken.Id);
+            throw new BadRequestException("Invalid verification token.", "InvalidVerificationToken");
+        }
+
+        // Single conditional UPDATE ... WHERE ConsumedAt IS NULL: only one concurrent request can win.
+        if (!await _verificationTokenStore.TryConsumeAsync(verificationToken.Id, now, cancellationToken))
+            throw new BadRequestException("This verification link has already been used.", "VerificationTokenUsed");
 
         // Verify the user
         if (verificationToken.User is not null && !verificationToken.User.IsEmailVerified)
         {
             verificationToken.User.IsEmailVerified = true;
-            verificationToken.User.EmailVerifiedAt = DateTime.UtcNow;
+            verificationToken.User.EmailVerifiedAt = now;
             _userRepo.Update(verificationToken.User);
         }
 
@@ -330,9 +356,12 @@ public sealed class AuthService : IAuthService
         var user = await _userRepo.Query()
             .FirstOrDefaultAsync(u => u.Email == email, cancellationToken);
 
-        // Silent success to prevent email enumeration
+        // Silent success to prevent email enumeration (same response and similar timing for every case).
         if (user is null || user.IsEmailVerified)
+        {
+            await EqualizeTimingAsync(cancellationToken);
             return;
+        }
 
         // Throttle: check if a token was sent in the last 2 minutes
         var recentToken = await _verificationTokenRepo.Query()
@@ -340,8 +369,12 @@ public sealed class AuthService : IAuthService
             .OrderByDescending(vt => vt.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
+        // Throttled: succeed silently too. A distinct error here would confirm the email has an unverified account.
         if (recentToken is not null && recentToken.CreatedAt > DateTime.UtcNow.AddMinutes(-2))
-            throw new InvalidOperationException("Please wait before requesting another verification email.");
+        {
+            await EqualizeTimingAsync(cancellationToken);
+            return;
+        }
 
         await _verificationSender.SendVerificationAsync(user, cancellationToken);
     }
@@ -352,7 +385,7 @@ public sealed class AuthService : IAuthService
     public async Task<AuthResponse> GoogleLoginAsync(string idToken, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(GoogleClientId))
-            throw new InvalidOperationException("Google login is not configured.");
+            throw new ConflictException("Google login is not configured.");
 
         GoogleJsonWebSignature.Payload payload;
         try
@@ -415,7 +448,7 @@ public sealed class AuthService : IAuthService
                     _logger.LogWarning(
                         "Google login refused: local account(s) for this email exist but are unverified or ambiguous (Google sub {GoogleSub})",
                         googleUserId);
-                    throw new InvalidOperationException(
+                    throw new ConflictException(
                         "An account with this email already exists but can't be linked to Google yet. Sign in with your email and password and verify your email first.");
                 }
 

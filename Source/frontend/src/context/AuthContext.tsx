@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -14,6 +15,9 @@ import {
   AUTH_TOKEN_REFRESHED_EVENT,
   AUTH_SESSION_EXPIRED_EVENT,
   AUTH_EMAIL_UNVERIFIED_EVENT,
+  abandonSession,
+  resumeSession,
+  suspendSession,
   type AuthTokenRefreshedDetail,
 } from "../api/client";
 import type { AuthUser } from "../types";
@@ -22,10 +26,12 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isEmailVerified: boolean;
   isLoading: boolean;
+  /** The refresh token was rejected: ProtectedRoute keeps the page mounted and shows SessionExpiredDialog over it. */
+  sessionExpired: boolean;
   user: AuthUser | null;
   accessToken: string | null;
   login: (email: string, password: string) => Promise<void>;
-  register: (username: string, email: string, password: string) => Promise<void>;
+  register: (username: string, email: string, password: string) => Promise<string | undefined>;
   googleLogin: (idToken: string) => Promise<void>;
   logout: () => Promise<void>;
   verifyEmail: (token: string) => Promise<void>;
@@ -40,6 +46,19 @@ const TOKEN_KEY = "asidenote.access_token";
 const REFRESH_KEY = "asidenote.refresh_token";
 const USER_KEY = "asidenote.user";
 
+/** The `sub` claim (user id) of an access token, or null if it can't be read. Not a signature check. */
+function tokenSubject(token: string): string | null {
+  try {
+    const payload = token.split(".")[1];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(payload.length / 4) * 4, "=");
+    const sub = (JSON.parse(atob(base64)) as { sub?: unknown }).sub;
+    return typeof sub === "string" ? sub.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 interface AuthProviderProps {
   children: ReactNode;
 }
@@ -48,6 +67,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  /** userId the expired session belonged to, so signing back in as someone else doesn't replay their held saves. */
+  const expiredUserIdRef = useRef<string | null>(null);
 
   // Initialize from localStorage on mount
   useEffect(() => {
@@ -75,9 +97,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const detail = (event as CustomEvent<AuthTokenRefreshedDetail>).detail;
       if (detail?.token) setAccessToken(detail.token);
     };
+    // Keep `user` so the current page stays mounted with its unsaved edits under the sign-in dialog.
     const handleSessionExpired = () => {
+      try {
+        const stored = localStorage.getItem(USER_KEY);
+        expiredUserIdRef.current = stored ? (JSON.parse(stored) as AuthUser).userId : null;
+      } catch {
+        expiredUserIdRef.current = null;
+      }
       setAccessToken(null);
-      setUser(null);
+      setSessionExpired(true);
     };
     // The server is the source of truth for verification: a 403 `email_unverified` flips the cached
     // flag so ProtectedRoute shows VerifyEmailRequiredPage instead of a broken screen or a logout.
@@ -90,12 +119,39 @@ export function AuthProvider({ children }: AuthProviderProps) {
       });
     };
 
-    // Another tab rotated the tokens or signed out: follow it so this tab's SignalR hooks use the live token.
+    // Another tab rotated the tokens, signed out, or its session expired: follow it.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== TOKEN_KEY) return;
+      const storedUser = localStorage.getItem(USER_KEY);
       if (event.newValue) {
+        // Signed back in from another tab while this one was waiting: replay or drop held saves here too.
+        if (expiredUserIdRef.current !== null) {
+          let nextUser: AuthUser | null = null;
+          try {
+            nextUser = storedUser ? (JSON.parse(storedUser) as AuthUser) : null;
+          } catch {
+            nextUser = null;
+          }
+          // Decide from the token itself, not USER_KEY: the user record may still be the old
+          // account's when the token event fires, which would replay A's edits with B's token.
+          const tokenUserId = tokenSubject(event.newValue);
+          if (tokenUserId !== null && tokenUserId === expiredUserIdRef.current.toLowerCase()) {
+            resumeSession(event.newValue);
+          } else {
+            abandonSession();
+            setUser(nextUser);
+          }
+          expiredUserIdRef.current = null;
+          setSessionExpired(false);
+        }
         setAccessToken(event.newValue);
+      } else if (storedUser) {
+        // Tokens gone but the user record kept: the session expired in another tab, not a sign-out.
+        suspendSession();
       } else {
+        abandonSession();
+        expiredUserIdRef.current = null;
+        setSessionExpired(false);
         setAccessToken(null);
         setUser(null);
       }
@@ -136,11 +192,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [accessToken, user, user?.userId]);
 
   function persistAuth(token: string, refreshToken: string, authUser: AuthUser) {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(REFRESH_KEY, refreshToken);
+    // User record first, so other tabs never see the new token next to the previous account.
     localStorage.setItem(USER_KEY, JSON.stringify(authUser));
+    localStorage.setItem(REFRESH_KEY, refreshToken);
+    localStorage.setItem(TOKEN_KEY, token);
     setAccessToken(token);
     setUser(authUser);
+    if (expiredUserIdRef.current !== null) {
+      if (authUser.userId === expiredUserIdRef.current) resumeSession(token);
+      else abandonSession();
+      expiredUserIdRef.current = null;
+      setSessionExpired(false);
+    }
   }
 
   const login = useCallback(async (email: string, password: string) => {
@@ -166,27 +229,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   }, []);
 
+  // Registration no longer signs in (#14): the API answers 202 for new and existing emails alike,
+  // and the user verifies their email, then signs in. Returns the API's message for the login page.
   const register = useCallback(async (username: string, email: string, password: string) => {
     const response = await postRegister({ username, email, password });
-    const authUser: AuthUser = {
-      userId: response.userId,
-      username: response.username,
-      email: response.email,
-      isEmailVerified: response.isEmailVerified,
-      profilePictureKey: response.profilePictureKey ?? undefined,
-    };
-    persistAuth(response.token, response.refreshToken, authUser);
-    try {
-      const profile = await getProfile();
-      setUser((prev) => {
-        if (!prev) return prev;
-        const updated = { ...prev, profilePictureKey: profile.profilePictureKey ?? undefined, role: profile.role };
-        localStorage.setItem(USER_KEY, JSON.stringify(updated));
-        return updated;
-      });
-    } catch {
-      // Profile fetch optional; avatar will show after settings save
-    }
+    return response.message;
   }, []);
 
   const googleLogin = useCallback(async (idToken: string) => {
@@ -223,6 +270,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     localStorage.removeItem(REFRESH_KEY);
     localStorage.removeItem(USER_KEY);
 
+    abandonSession();
+    expiredUserIdRef.current = null;
+    setSessionExpired(false);
     setAccessToken(null);
     setUser(null);
   }, []);
@@ -267,6 +317,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       isAuthenticated: Boolean(accessToken),
       isEmailVerified: user?.isEmailVerified ?? false,
       isLoading,
+      sessionExpired,
       user,
       accessToken,
       login,
@@ -278,7 +329,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setEmailVerified,
       updateUser,
     }),
-    [accessToken, isLoading, user, login, register, googleLogin, logout, verifyEmail, resendVerification, setEmailVerified, updateUser],
+    [accessToken, isLoading, sessionExpired, user, login, register, googleLogin, logout, verifyEmail, resendVerification, setEmailVerified, updateUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

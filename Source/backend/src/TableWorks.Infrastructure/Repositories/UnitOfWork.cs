@@ -15,7 +15,29 @@ public sealed class UnitOfWork : IUnitOfWork
 
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
-        return await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            return await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count > 0 && ex.Entries.All(e => e.Entity is ASideNote.Core.Entities.User))
+        {
+            // Users.StorageVersion is a concurrency token bumped by quota updates (ExecuteUpdate). A tracked User
+            // save that raced one of them is retried once with the fresh storage values; its own changes are kept.
+            foreach (var entry in ex.Entries)
+            {
+                var dbValues = await entry.GetDatabaseValuesAsync(cancellationToken);
+                if (dbValues is null)
+                    throw; // row is gone
+                foreach (var name in new[] { nameof(ASideNote.Core.Entities.User.StorageVersion), nameof(ASideNote.Core.Entities.User.StorageUsedBytes) })
+                {
+                    var prop = entry.Property(name);
+                    prop.OriginalValue = dbValues[name];
+                    prop.CurrentValue = dbValues[name];
+                    prop.IsModified = false;
+                }
+            }
+            return await _dbContext.SaveChangesAsync(cancellationToken);
+        }
     }
 
     public async Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken = default)
